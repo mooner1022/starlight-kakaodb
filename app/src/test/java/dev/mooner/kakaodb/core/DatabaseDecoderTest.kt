@@ -285,6 +285,40 @@ class DatabaseDecoderTest {
     }
 
     @Test
+    fun `cover feeds report the hidden messages`() = runBlocking {
+        start()
+        val first = insertChat(openId, daveId, "가릴 메시지")
+        val second = insertChat(openId, daveId, "가릴 메시지 2")
+        triggers.emit(Unit)
+        awaitEvents<KakaoEvent.MessageCreated>(2)
+
+        // What KakaoTalk records now; the feed's own id is next, whichever message logId names.
+        val feedId = second + 1
+        insertFeed(openId, bobId, """{"feedType":26,"coverType":"openchat_blind","hidden":false,"chatLogInfos":[{"logId":$first,"type":1},{"logId":$second,"type":1}],"logId":$feedId}""")
+        triggers.emit(Unit)
+
+        val hidden = awaitEvents<KakaoEvent.MessageHidden>(1).single()
+        assertEquals(listOf(first, second), hidden.logIds)
+        assertEquals(listOf("가릴 메시지", "가릴 메시지 2"), hidden.targets.map(ChatData::message))
+        assertEquals(bobId, hidden.chat.userId)
+    }
+
+    @Test
+    fun `unknown feeds are reported as feeds only`() = runBlocking {
+        start()
+        insertFeed(openId, bobId, """{"feedType":9999,"logId":1}""")
+        insertFeed(openId, bobId, """{"feedType":4,"members":[{"userId":$daveId,"nickName":"Dave"}]}""")
+        triggers.emit(Unit)
+
+        val feeds = awaitEvents<KakaoEvent.Feed>(2)
+        assertEquals(9999, feeds[0].feed.feedTypeInt)
+        assertNull(feeds[0].feed.feedType)
+        // Nothing but logs and feeds came before the join after it.
+        awaitEvents<KakaoEvent.MembersJoined>(1)
+        assertTrue(skipped.all { it is KakaoEvent.LogCreated })
+    }
+
+    @Test
     fun `feeds become member and role events`() = runBlocking {
         start()
         insertFeed(groupId, aliceId, """{"feedType":1,"inviter":{"userId":$aliceId,"nickName":"Alice"},"members":[{"userId":$carolId,"nickName":"Carol"}]}""")

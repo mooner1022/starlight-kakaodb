@@ -137,8 +137,9 @@ class KakaoFeedEvent internal constructor(
     createdAt: Long,
     /**
      * The feed's type: `INVITE`, `LEAVE`, `SECRET_LEAVE`, `OPENLINK_JOIN`, `OPENLINK_KICKED`, `OPEN_MANAGER_GRANT`,
-     * `OPEN_MANAGER_REVOKE`, `OPENLINK_REWRITE_FEED` (messages hidden), `DELETE_TO_ALL`, `OPENLINK_HAND_OVER_HOST` and
-     * others; `UNKNOWN` for a type this plugin doesn't know (see [feedTypeCode]).
+     * `OPEN_MANAGER_REVOKE`, `OPENLINK_REWRITE_FEED` and `MESSAGE_COVERED` (messages hidden: which of the two depends
+     * on the KakaoTalk version), `DELETE_TO_ALL`, `OPENLINK_HAND_OVER_HOST` and others; `UNKNOWN` for a type this
+     * plugin doesn't know (see [feedTypeCode]). An `UNKNOWN` feed calls none of the other events, whatever it records.
      */
     val feedType: String,
     /** KakaoTalk's number for the feed's type, also for types [feedType] calls `UNKNOWN`. */

@@ -20,11 +20,16 @@ enum class FeedType(val typeInt: Int) {
     RICH_CONTENT            (10),
     OPEN_MANAGER_GRANT      (11),
     OPEN_MANAGER_REVOKE     (12),
-    /** An open chat host or manager hid messages ("가리기"). */
+    /** An open chat host or manager hid messages ("가리기"), as older KakaoTalk versions record it. */
     OPENLINK_REWRITE_FEED   (13),
     DELETE_TO_ALL           (14),
     OPENLINK_HAND_OVER_HOST (15),
-    TEAM_CHANNEL_EVENT      (18);
+    TEAM_CHANNEL_EVENT      (18),
+    /**
+     * Messages were covered: what newer KakaoTalk versions record when an open chat host or manager hides messages
+     * ("가리기"), with `coverType` "openchat_blind" and the messages in `chatLogInfos`.
+     */
+    MESSAGE_COVERED         (26);
 
     companion object {
         private val byTypeInt: Map<Int, FeedType> = entries.associateBy(FeedType::typeInt)
@@ -50,15 +55,22 @@ data class FeedData(
     /** Open chat host handover. */
     val prevHost: FeedMember? = null,
     val newHost: FeedMember? = null,
-    /** Target message of DELETE_TO_ALL / OPENLINK_REWRITE_FEED. */
+    /** Target message of DELETE_TO_ALL / OPENLINK_REWRITE_FEED. For MESSAGE_COVERED, see [targetLogIds]. */
     @Serializable(with = LongAsStringSerializer::class)
     val logId: Long? = null,
     /** Target messages, for feeds about several messages. */
     val logIds: List<@Serializable(with = LongAsStringSerializer::class) Long> = emptyList(),
+    /** Target messages of MESSAGE_COVERED. */
+    val chatLogInfos: List<ChatLogInfo> = emptyList(),
+    /** Why MESSAGE_COVERED covered them: "openchat_blind" when an open chat host or manager hid them. */
+    val coverType: String? = null,
     val hidden: Boolean = false,
     val kicked: Boolean = false,
     @Transient
     val raw: JsonObject? = null,
+    /** Whether the fields above couldn't be read, so that only [feedTypeInt] and [raw] are set. */
+    @Transient
+    val fieldsUnreadable: Boolean = false,
 ) {
     val feedType: FeedType?
         get() = FeedType.of(feedTypeInt)
@@ -73,9 +85,22 @@ data class FeedData(
             newHost?.let(::add)
         }.distinctBy(FeedMember::userId)
 
-    /** [logIds] and [logId] together. */
+    /**
+     * The messages the feed is about: those of [chatLogInfos] when it names any, otherwise [logIds] and [logId]
+     * together. A feed with [chatLogInfos] also has a [logId], which isn't known to be one of the messages, so it is
+     * left out there.
+     */
     val targetLogIds: List<Long>
-        get() = (logIds + listOfNotNull(logId)).distinct()
+        get() = chatLogInfos.mapNotNull(ChatLogInfo::logId).distinct()
+            .ifEmpty { (logIds + listOfNotNull(logId)).distinct() }
+
+    /** A message a feed names, with its type (see ChatType). */
+    @Serializable
+    data class ChatLogInfo(
+        @Serializable(with = LongAsStringSerializer::class)
+        val logId: Long? = null,
+        val type: Int? = null,
+    )
 
     @Serializable
     data class FeedMember(

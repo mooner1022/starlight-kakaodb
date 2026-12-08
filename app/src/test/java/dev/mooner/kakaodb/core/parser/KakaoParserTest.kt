@@ -105,6 +105,31 @@ class KakaoParserTest {
     }
 
     @Test
+    fun parsesCoverFeeds() {
+        // As KakaoTalk records "가리기" since feed type 26 took over from 13.
+        val feed = chat(0, """{"feedType":26,"coverType":"openchat_blind","hidden":false,"chatLogInfos":[{"logId":3141592653589793238,"type":1},{"logId":"12","type":2}],"logId":456}""").feed!!
+        assertEquals(FeedType.MESSAGE_COVERED, feed.feedType)
+        assertEquals("openchat_blind", feed.coverType)
+        assertEquals(listOf(3141592653589793238L, 12L), feed.targetLogIds)
+        assertEquals(listOf(1, 2), feed.chatLogInfos.map { it.type })
+        assertEquals(456L, feed.logId)
+
+        // Without chatLogInfos, logId is all there is.
+        assertEquals(listOf(456L), chat(0, """{"feedType":26,"logId":456}""").feed!!.targetLogIds)
+    }
+
+    @Test
+    fun keepsTypeAndJsonOfFeedsWithUnreadableFields() {
+        val feed = chat(0, """{"feedType":2,"member":"retyped","extra":1}""").feed!!
+        assertEquals(FeedType.LEAVE, feed.feedType)
+        assertTrue(feed.fieldsUnreadable)
+        assertNull(feed.member)
+        assertTrue("extra" in feed.raw!!)
+
+        assertNull(chat(0, "not json").feed)
+    }
+
+    @Test
     fun ignoresDeletedFlagInType() {
         val chat = chat(0x4000 or 1, "지워진 메시지")
         assertTrue(chat.deleted)

@@ -67,10 +67,15 @@ fun Row.toChatData(): ChatData {
     )
 }
 
+/**
+ * The feed of a FEED row's [message], or null when that isn't a JSON object. A feed whose fields can't be read (one
+ * KakaoTalk retyped, say) still comes with its type and [FeedData.raw], so that it is reported as a feed at least.
+ */
 fun parseFeed(message: String): FeedData? {
     val obj = parseJsonOrNull(message) as? JsonObject ?: return null
-    return runCatching { kakaoJson.decodeFromJsonElement<FeedData>(obj).copy(raw = obj) }
-        .getOrNull()
+    return runCatching { kakaoJson.decodeFromJsonElement<FeedData>(obj) }
+        .getOrElse { FeedData(feedTypeInt = obj.int("feedType") ?: Int.MIN_VALUE, fieldsUnreadable = true) }
+        .copy(raw = obj)
 }
 
 // ---------------------------------------------------------------- attachments

@@ -44,6 +44,9 @@ class DatabaseDecoder(
     private var lastDb2Version : Long = -1L
     private var lastResetCheckAt: Long = 0L
 
+    /** Unknown feed types already told about (see reportUnknownFeed). */
+    private val reportedFeedTypes = HashSet<Int>()
+
     // crypto_user_database, while it holds the friend list (see openUserDatabase). Accessed on the dispatcher only.
     private var mUserSession: ISqliteSession? = null
     private var userSchema: KakaoSchema? = null
@@ -372,6 +375,8 @@ class DatabaseDecoder(
             logger.debug { "Unreadable feed in ${room.name}: ${chat.message}" }
             return
         }
+        if (feed.fieldsUnreadable)
+            logger.warn { "Feed in ${room.name} with fields that can't be read, reported as a feed only: ${chat.message}" }
         out += KakaoEvent.Feed(chat, room, feed)
         collectFeedEvents(chat, room, feed, out)
     }
@@ -385,9 +390,11 @@ class DatabaseDecoder(
                 val logId = feed.logId ?: return
                 out += KakaoEvent.MessageDeleted(chat, room, logId, chatByLogId(chat.chatId, logId))
             }
-            FeedType.OPENLINK_REWRITE_FEED -> {
-                val ids = feed.targetLogIds
-                out += KakaoEvent.MessageHidden(chat, room, ids, ids.mapNotNull { chatByLogId(chat.chatId, it) })
+            FeedType.OPENLINK_REWRITE_FEED, FeedType.MESSAGE_COVERED -> {
+                // Never the feed itself, whose own id a feed's logId may be.
+                val ids = feed.targetLogIds.filter { it != chat.id }
+                if (ids.isNotEmpty())
+                    out += KakaoEvent.MessageHidden(chat, room, ids, ids.mapNotNull { chatByLogId(chat.chatId, it) })
             }
             FeedType.INVITE, FeedType.OPENLINK_JOIN -> {
                 val joined = membersOf(feed.members + listOfNotNull(feed.member))
@@ -423,7 +430,21 @@ class DatabaseDecoder(
                     previousHost = feed.prevHost?.let { member(it, room) },
                 )
             }
+            null -> reportUnknownFeed(chat, room, feed)
             else -> {}
+        }
+    }
+
+    /**
+     * Tells, once for each type, about a feed of a type this doesn't know: it only comes as [KakaoEvent.Feed], so
+     * the event it should have been, if any, silently doesn't come.
+     */
+    private fun reportUnknownFeed(chat: ChatData, room: RoomData, feed: FeedData) {
+        if (!reportedFeedTypes.add(feed.feedTypeInt))
+            return
+        logger.warn {
+            "Unknown feed type ${feed.feedTypeInt} in ${room.name}: it is only reported as a feed (onKakaoFeed), " +
+                "with no event of its own. If it should have one, please report it with this feed: ${chat.message}"
         }
     }
 

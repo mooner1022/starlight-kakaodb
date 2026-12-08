@@ -35,7 +35,7 @@ sealed class KakaoEvent {
         val target: ChatData?,
     ) : KakaoEvent()
 
-    /** An open chat host or manager hid messages (OPENLINK_REWRITE_FEED). */
+    /** An open chat host or manager hid messages (OPENLINK_REWRITE_FEED, MESSAGE_COVERED). */
     data class MessageHidden(
         override val chat: ChatData,
         override val room: RoomData,
