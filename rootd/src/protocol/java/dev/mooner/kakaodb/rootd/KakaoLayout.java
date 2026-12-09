@@ -19,10 +19,23 @@ import java.util.Set;
  * Where KakaoTalk keeps the files the plugin reads, across KakaoTalk versions.
  *
  * <p>Up to 26.9, the databases are in {@code databases/} and the DataStore preferences in {@code files/datastore/}.
- * KakaoTalk 26.10 moved what belongs to the account into a folder of its own, named the same on both sides:
- * {@code databases/<account>/} (KakaoTalk.db, KakaoTalk2.db, crypto_user_database...) and
+ * KakaoTalk 26.10, which can hold several accounts, gives an account a folder of its own, named the same on both
+ * sides: {@code databases/<account>/} (KakaoTalk.db, KakaoTalk2.db, crypto_user_database...) and
  * {@code files/datastore/<account>/} (Features.preferences_pb, which holds crypto_user_database's passphrase seed...).
- * The name (16 hex digits) isn't derived from anything known, so the folder is found by looking for KakaoTalk.db.
+ * But not every account, and not only there. As KakaoTalk 26.10.2's code has it:
+ * <ul>
+ * <li>An account that was signed in when KakaoTalk was updated from 26.9 or earlier (it calls this a legacy user)
+ *     stays where it was, in {@code databases/} itself. Nothing is moved, and it stays there when signed in again.
+ * <li>An account signed in on 26.10 or later gets an account folder. Its name is 16 hex digits, the first 8 bytes of
+ *     the SHA-256 of the user id as KakaoTalk encrypts it: not something to work out from here, so the folders are
+ *     found by looking for KakaoTalk.db.
+ * <li>Until it knows the account (nobody signed in yet, or its account list not loaded yet), KakaoTalk opens the
+ *     databases in {@code databases/} itself. A fresh install so leaves an empty KakaoTalk.db there, next to the
+ *     account folder that is really used; KakaoTalk2.db, opened later, is only in the account folder.
+ * </ul>
+ * So {@code databases/} and the account folders in it may all hold a KakaoTalk.db, of which some are leftovers (that
+ * empty one, an account signed out of) and, with several accounts, more than one is in use: see
+ * {@link #databaseDirs}.
  *
  * <p>Plain java.io: the plugin (direct mode), the root helper and the shared UID helper all compile this source set, and
  * each looks with what it can see.
@@ -32,6 +45,9 @@ public final class KakaoLayout {
     private KakaoLayout() {}
 
     public static final String MAIN_DB = "KakaoTalk.db";
+
+    /** Opened after KakaoTalk.db, and only for an account: a folder with both is one an account used. */
+    public static final String SUB_DB = "KakaoTalk2.db";
 
     /** The folder in KakaoTalk's data directory that holds the databases, or the account folders that hold them. */
     public static final String DATABASES = "databases";
@@ -51,6 +67,37 @@ public final class KakaoLayout {
 
     /** DataStore files past this size aren't looked into when searching for the seed: they hold more than settings. */
     public static final long MAX_SCANNED_SEED_FILE = 1024 * 1024;
+
+    /**
+     * Where the databases to read may be, for the database folder {@code dir}: {@code dir} itself and the account
+     * folders in it, the one to read first. Empty when none of them holds KakaoTalk.db.
+     *
+     * <p>Only those with both KakaoTalk.db and KakaoTalk2.db, which an account has used (see the class comment); those
+     * with KakaoTalk.db alone when there is no such folder, so that the caller can say what is missing where. The most
+     * recently written comes first: KakaoTalk writes to the account in use, not to what an account signed out of left
+     * behind. That is a guess when several accounts are signed in; an account folder given as {@code dir} is the only
+     * one looked at, which is how to pick one.
+     */
+    public static List<File> databaseDirs(File dir) {
+        List<File> candidates = new ArrayList<>();
+        if (new File(dir, MAIN_DB).isFile())
+            candidates.add(dir);
+        candidates.addAll(accountDirs(dir));
+        List<File> found = new ArrayList<>();
+        for (File candidate : candidates) {
+            if (new File(candidate, SUB_DB).isFile())
+                found.add(candidate);
+        }
+        if (found.isEmpty())
+            found = candidates;
+        // Read once: KakaoTalk may write while this sorts.
+        Map<File, Long> written = new HashMap<>();
+        for (File candidate : found)
+            written.put(candidate, lastWrite(candidate));
+        // Stable: of folders written at the same time, dir comes before its account folders, and those by name.
+        found.sort(Comparator.comparing((File candidate) -> written.get(candidate)).reversed());
+        return found;
+    }
 
     /**
      * The folders directly in {@code dir} that hold KakaoTalk.db (KakaoTalk 26.10's account folders), the most recently

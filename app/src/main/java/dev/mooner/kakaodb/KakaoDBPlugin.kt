@@ -37,6 +37,7 @@ import dev.mooner.kakaodb.event.KakaoMemberRoleEvent
 import dev.mooner.kakaodb.event.KakaoMessageCreateEvent
 import dev.mooner.kakaodb.event.KakaoMessageDeleteEvent
 import dev.mooner.kakaodb.event.KakaoMessageHideEvent
+import dev.mooner.kakaodb.event.KakaoMessageModifyEvent
 import dev.mooner.kakaodb.event.KakaoRoomFeedEvent
 import dev.mooner.kakaodb.script.KakaoFeedEvent
 import dev.mooner.kakaodb.script.KakaoMemberJoinedEvent
@@ -46,6 +47,7 @@ import dev.mooner.kakaodb.script.KakaoMessage
 import dev.mooner.kakaodb.script.KakaoMessageDeletedEvent
 import dev.mooner.kakaodb.script.KakaoMessageEvent
 import dev.mooner.kakaodb.script.KakaoMessageHiddenEvent
+import dev.mooner.kakaodb.script.KakaoMessageModifiedEvent
 import dev.mooner.kakaodb.script.ScriptMapper
 import dev.mooner.kakaodb.send.SendQueue
 import dev.mooner.kakaodb.setup.InitialSetup
@@ -152,6 +154,7 @@ class KakaoDBPlugin : StarlightPlugin() {
             category("message") {
                 add<KakaoMessageCreateEvent>()
                 add<KakaoMessageDeleteEvent>()
+                add<KakaoMessageModifyEvent>()
                 add<KakaoMessageHideEvent>()
             }
             category("member") {
@@ -294,7 +297,7 @@ class KakaoDBPlugin : StarlightPlugin() {
             is AccessResult.Failed -> return fail(result.reason, result.retryable)
             is AccessResult.Ready  -> result
         }
-        // The folder the files are really in: the setting, or the account folder in it (KakaoTalk 26.10+). Found again
+        // The folder the files are really in: the setting, or an account folder in it (KakaoTalk 26.10+). Found again
         // on every connection, so signing in with another account needs nothing more than a reconnect.
         val dir = ready.dir
         val warnings = ready.warnings.toMutableList()
@@ -486,8 +489,8 @@ class KakaoDBPlugin : StarlightPlugin() {
                     databasePath(
                         connection.path, color { COLOR_ICON },
                         tr(
-                            "The folder holding KakaoTalk.db and KakaoTalk2.db. KakaoTalk 26.10 and later keep them in an account folder inside it, which is found by itself. Change it only if KakaoTalk's data is somewhere else, such as a second user or a cloned app.",
-                            "KakaoTalk.db와 KakaoTalk2.db가 있는 폴더입니다. 카카오톡 26.10부터는 이 안의 계정 폴더에 두는데, 그 폴더는 알아서 찾아요. 보조 사용자나 앱 복제본처럼 카카오톡 데이터가 다른 곳에 있을 때만 바꾸세요.",
+                            "The folder holding KakaoTalk.db and KakaoTalk2.db. KakaoTalk 26.10 and later may keep them in an account folder inside it, which is found by itself. Change it only if KakaoTalk's data is somewhere else, such as a second user or a cloned app.",
+                            "KakaoTalk.db와 KakaoTalk2.db가 있는 폴더입니다. 카카오톡 26.10부터는 이 안의 계정 폴더에 두기도 하는데, 그 폴더는 알아서 찾아요. 보조 사용자나 앱 복제본처럼 카카오톡 데이터가 다른 곳에 있을 때만 바꾸세요.",
                         ),
                     )
                 }
@@ -587,6 +590,7 @@ class KakaoDBPlugin : StarlightPlugin() {
                 if (settings.compatDelete)
                     fire<KakaoCompatDeleteEvent>(compatDeleted(obj))
             }
+            is KakaoMessageModifiedEvent    -> fire<KakaoMessageModifyEvent>(obj)
             is KakaoMessageHiddenEvent      -> fire<KakaoMessageHideEvent>(obj)
             is KakaoMemberJoinedEvent       -> fire<KakaoMemberJoinEvent>(obj)
             is KakaoMemberLeftEvent         -> fire<KakaoMemberLeaveEvent>(obj)

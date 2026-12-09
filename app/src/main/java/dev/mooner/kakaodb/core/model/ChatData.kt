@@ -59,6 +59,11 @@ data class ChatData(
      * Null on KakaoTalk versions without threads.
      */
     val scope: Int? = null,
+    /**
+     * What the message was before it was edited ("메시지 수정"), as KakaoTalk keeps it in the row's `v`: decrypted, the
+     * earliest first. Empty for a message that was never edited, and on KakaoTalk versions that keep none.
+     */
+    val previousVersions: List<MessageVersion> = emptyList(),
 ) {
 
     /** The sender: a friend, an open chat member, the user, or unknown. */
@@ -66,6 +71,10 @@ data class ChatData(
 
     val isFeed: Boolean
         get() = type == ChatType.FEED
+
+    /** Whether the message was edited: [message] and [rawAttachment] are then what it was edited to. */
+    val isModified: Boolean
+        get() = v.modifyRevision > 0
 
     /** Whether this message was posted in a thread (the message the thread hangs from isn't). */
     val isThreadMessage: Boolean
@@ -83,6 +92,8 @@ data class ChatData(
         val pushAlert               : Boolean = false,
         val enc                     : Int = 0,
         val sendLeverageLog         : Boolean = false,
+        /** How many times the message was edited: 0 for a message as it was sent. */
+        val modifyRevision          : Int = 0,
     ) {
         enum class Origin {
             MCHATLOGS,
@@ -92,6 +103,8 @@ data class ChatData(
             POST,
             CHATINFO,
             SYNCDLMSG, // message deleted
+            SYNCMODMSG, // message edited
+            MODIFYMSG,
             WRITE,
             NEWMEM,    // joined
             DELMEM,    // left
@@ -104,6 +117,13 @@ data class ChatData(
         }
     }
 }
+
+/** An earlier text of an edited message: what it was at [revision], 0 being the message as it was sent. */
+@Serializable
+data class MessageVersion(
+    val revision: Int,
+    val message: String,
+)
 
 /** A mention in a message: `@name` at the given character positions. */
 @Serializable

@@ -9,7 +9,8 @@ import dev.mooner.kakaodb.core.model.UserData
  * What the decoder found in new chat_logs rows, in row order.
  *
  * Each row yields [LogCreated] first, then [MessageCreated] for a message, or [Feed] followed by the specific feed
- * event (if the feed type has one) for a feed.
+ * event (if the feed type has one) for a feed. [MessageModified] may come later than its feed, after other rows'
+ * events.
  */
 sealed class KakaoEvent {
 
@@ -33,6 +34,21 @@ sealed class KakaoEvent {
         override val room: RoomData,
         val logId: Long,
         val target: ChatData?,
+    ) : KakaoEvent()
+
+    /**
+     * A message was edited (MODIFY_MESSAGE). [target] is the message as the database has it, edited: null if it isn't
+     * in the database. [revision] is the revision the feed says the edit brought it to, null if it doesn't say.
+     *
+     * KakaoTalk rewrites the message's row apart from storing the feed, so the event waits for the row to reach
+     * [revision] (see DatabaseDecoder); a [target] still behind it means KakaoTalk didn't rewrite the row in time.
+     */
+    data class MessageModified(
+        override val chat: ChatData,
+        override val room: RoomData,
+        val logId: Long,
+        val target: ChatData?,
+        val revision: Int?,
     ) : KakaoEvent()
 
     /** An open chat host or manager hid messages (OPENLINK_REWRITE_FEED, MESSAGE_COVERED). */

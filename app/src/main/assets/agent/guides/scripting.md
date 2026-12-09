@@ -24,7 +24,10 @@ summary: Working with KakaoDB's objects in scripts: string IDs, Java lists, time
   come from StarLight's `ChatRoom`: read `room.groupChat` and `room.debugRoom`, or call `room.isGroupChat()`;
   `room.isGroupChat` without the call is a method, which is always truthy.
 - **Types are strings**: `msg.type` is `"TEXT"`, `"PHOTO"`, `"REPLY"`..., `user.kind` is `"self"`, `"friend"`,
-  `"open_member"` or `"unknown"`.
+  `"open_member"` or `"unknown"`. Kind `"friend"` is anyone KakaoTalk keeps a profile of, including people who aren't
+  on the friend list; `user.isFriend` tells whether they are.
+- **Edited messages**: `msg.isModified` is `true` once the sender edited a message. `msg.text` is the text as it is
+  now, `msg.previousText` the one before the last edit, and `msg.previousTexts` every earlier one, oldest first.
 - Event objects hold the database's values from when the event was read. `room.memberCount`, `room.canSend` and the
   like don't update; read the room again with `KakaoDB.getRoom(room.id)`.
 
@@ -81,6 +84,12 @@ Rhino:
 function onKakaoMessageDeleted(event) {
     if (event.message != null)
         event.room.send(event.message.sender.name + " deleted: " + event.message.text);
+}
+
+function onKakaoMessageModified(event) {
+    var msg = event.message;
+    if (msg != null && msg.previousText != null)
+        event.room.send(msg.sender.name + " edited: " + msg.previousText + " -> " + msg.text);
 }
 
 function onKakaoMessage(event) {

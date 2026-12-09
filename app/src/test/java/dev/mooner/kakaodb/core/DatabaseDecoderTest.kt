@@ -13,6 +13,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.File
 import java.nio.file.Files
 import java.sql.Connection
@@ -32,6 +36,7 @@ class DatabaseDecoderTest {
     private val bobId    = 4_000_000_004L
     private val daveId   = 5_000_000_005L
     private val channelId = 6_000_000_006L
+    private val strangerId = 7_000_000_007L
     private val groupId  = 18_000_000_000_000_030L  // above 2^53: must serialize as a string
     private val openId   = 18_000_000_000_000_040L
     private val directId = 18_000_000_000_000_050L
@@ -131,8 +136,15 @@ class DatabaseDecoderTest {
             val alice = assertIs<NormalUserData>(userDecoder.getUser(aliceId))
             assertEquals("Alice", alice.name)
             assertEquals("http://img/alice.jpg", alice.profileImageURL)
+            assertEquals("앨리스", alice.nickName)
+            assertEquals(77L, alice.accountId)
+            assertTrue(alice.isFriend)
             assertEquals("카카오 채널", userDecoder.getUser(channelId)?.name)
-            // The user's own row and the channel aren't friends.
+            // Known by name, but not a friend.
+            val stranger = assertIs<NormalUserData>(userDecoder.getUser(strangerId))
+            assertEquals("Stranger", stranger.name)
+            assertFalse(stranger.isFriend)
+            // The user's own row, the channel and people only met in chats aren't friends.
             assertEquals(listOf(aliceId), userDecoder.getFriends().map(NormalUserData::id))
             assertEquals("Alice 외 1명", userDecoder.getRoom(groupId)?.name)
 
@@ -151,6 +163,107 @@ class DatabaseDecoderTest {
         } finally {
             userDecoder.close()
             userDb.close()
+        }
+    }
+
+    @Test
+    fun `db2 tells friends from the others by type`() = runBlocking {
+        // KakaoTalk until 25.3: people met in chats and Kakao channels are in db2.friends too.
+        sub.exec("UPDATE friends SET type = 2, user_type = 0")
+        sub.exec("INSERT INTO friends (id, name, type, user_type, enc) VALUES ($strangerId, '${e(selfId, "Stranger")}', 0, 0, $enc)")
+        sub.exec("INSERT INTO friends (id, name, type, user_type, enc) VALUES ($channelId, '${e(selfId, "카카오 채널")}', 1, 1, $enc)")
+        val all = decoder.getFriends()
+        assertTrue(aliceId in all.map(NormalUserData::id))
+        assertTrue(all.all(NormalUserData::isFriend))
+        assertFalse(strangerId in all.map(NormalUserData::id))
+        assertFalse(channelId in all.map(NormalUserData::id))
+        val stranger = assertIs<NormalUserData>(decoder.getUser(strangerId))
+        assertEquals("Stranger", stranger.name)
+        assertFalse(stranger.isFriend)
+        assertEquals("카카오 채널", decoder.getUser(channelId)?.name)
+    }
+
+    @Test
+    fun `reads people from crypto_user_database and channels from db2 when both are there`() = runBlocking {
+        // KakaoTalk 25.4 to 26.3: db2.friends is still there, but only keeps the Kakao channels.
+        val userDb = moveFriendsToUserDb(channelsStayInDb2 = true)
+        val userDecoder = DatabaseDecoder(DecoderOptions(dir.absolutePath, selfName = "나"), JdbcSqliteSession.factoryWithUserDb)
+        try {
+            userDecoder.open()
+            assertEquals(FriendSource.UserDatabase, userDecoder.friendSource)
+            assertTrue(userDecoder.missingTables.isEmpty(), userDecoder.missingTables.toString())
+
+            val alice = assertIs<NormalUserData>(userDecoder.getUser(aliceId))
+            assertEquals("Alice", alice.name)
+            assertTrue(alice.isFriend)
+            val channel = assertIs<NormalUserData>(userDecoder.getUser(channelId))
+            assertEquals("카카오 채널", channel.name)
+            assertFalse(channel.isFriend)
+            assertFalse(assertIs<NormalUserData>(userDecoder.getUser(strangerId)).isFriend)
+            assertNull(userDecoder.getUser(987_654L))
+            assertEquals(listOf(aliceId), userDecoder.getFriends().map(NormalUserData::id))
+            assertEquals("Alice 외 1명", userDecoder.getRoom(groupId)?.name)
+
+            userDecoder.start(scope, triggers) { events.send(it) }
+            insertChat(groupId, aliceId, "before")
+            triggers.emit(Unit)
+            assertEquals("Alice", awaitEvents<KakaoEvent.MessageCreated>(1).single().chat.user?.name)
+
+            // Both are watched: a new name in either shows.
+            userDb.exec("UPDATE user SET nickname = 'Alice2' WHERE id = $aliceId")
+            insertChat(groupId, aliceId, "after")
+            triggers.emit(Unit)
+            assertEquals("Alice2", awaitEvents<KakaoEvent.MessageCreated>(1).single().chat.user?.name)
+            sub.exec("UPDATE friends SET name = '${e(selfId, "새 채널")}' WHERE id = $channelId")
+            assertEquals("새 채널", userDecoder.getUser(channelId)?.name)
+        } finally {
+            userDecoder.close()
+            userDb.close()
+        }
+    }
+
+    @Test
+    fun `db2 keeps answering when crypto_user_database fails next to it`() = runBlocking<Unit> {
+        moveFriendsToUserDb(channelsStayInDb2 = true).close()
+        val failing = object : SessionFactory {
+            override fun open(mainPath: String, subPath: String): ISqliteSession =
+                JdbcSqliteSession.factory.open(mainPath, subPath)
+
+            override fun openUserDatabase(dbDir: String): ISqliteSession =
+                throw SessionException("wrong key")
+        }
+        val userDecoder = DatabaseDecoder(DecoderOptions(dir.absolutePath, selfName = "나"), failing)
+        try {
+            userDecoder.open()
+            assertIs<FriendSource.UserDatabaseFailed>(userDecoder.friendSource)
+            assertEquals("카카오 채널", userDecoder.getUser(channelId)?.name)
+            assertNull(userDecoder.getUser(aliceId))
+            assertTrue(userDecoder.getFriends().isEmpty())
+        } finally {
+            userDecoder.close()
+        }
+    }
+
+    @Test
+    fun `a driver that can't read crypto_user_database tells whether there is one`() = runBlocking {
+        // KakaoTalk until 25.3: nothing to read, nothing to warn about.
+        val before = DatabaseDecoder(DecoderOptions(dir.absolutePath, selfName = "나"), JdbcSqliteSession.factory)
+        try {
+            before.open()
+            assertEquals(FriendSource.Db2, before.friendSource)
+        } finally {
+            before.close()
+        }
+        // KakaoTalk 25.4 to 26.3: the people are in the file this driver can't read.
+        moveFriendsToUserDb(channelsStayInDb2 = true).close()
+        val after = DatabaseDecoder(DecoderOptions(dir.absolutePath, selfName = "나"), JdbcSqliteSession.factory)
+        try {
+            after.open()
+            assertEquals(FriendSource.UserDatabaseUnsupported, after.friendSource)
+            assertEquals("카카오 채널", after.getUser(channelId)?.name)
+            assertNull(after.getUser(aliceId))
+        } finally {
+            after.close()
         }
     }
 
@@ -282,6 +395,85 @@ class DatabaseDecoderTest {
         assertEquals(target, deleted.logId)
         assertEquals("지울 메시지", deleted.target?.message)
         assertEquals("Alice", deleted.target?.user?.name)
+    }
+
+    @Test
+    fun `edit feeds report the message as it was edited`() = runBlocking {
+        start()
+        val target = insertChat(groupId, aliceId, "원래 메시지")
+        triggers.emit(Unit)
+        awaitEvents<KakaoEvent.MessageCreated>(1)
+
+        // As KakaoTalk 26.9.1 was seen to store an edit: the message's row rewritten, and a feed naming it.
+        rewriteChat(target, aliceId, "고친 메시지", revision = 1, before = listOf("원래 메시지"))
+        insertFeed(groupId, aliceId, """{"feedType":25,"logId":$target,"hidden":true,"targetRevision":1}""")
+        triggers.emit(Unit)
+
+        assertEquals(FeedType.MODIFY_MESSAGE, awaitEvents<KakaoEvent.Feed>(1).single().feed.feedType)
+        val modified = awaitEvents<KakaoEvent.MessageModified>(1).single()
+        assertEquals(target, modified.logId)
+        assertEquals(1, modified.revision)
+        assertEquals("고친 메시지", modified.target?.message)
+        assertEquals(true, modified.target?.isModified)
+        assertEquals(listOf(MessageVersion(0, "원래 메시지")), modified.target?.previousVersions)
+        assertEquals("Alice", modified.target?.user?.name)
+        // No new message came of it.
+        assertTrue(skipped.none { it is KakaoEvent.MessageCreated })
+    }
+
+    @Test
+    fun `an edit waits for KakaoTalk to rewrite the message`() = runBlocking {
+        start()
+        val target = insertChat(groupId, aliceId, "원래 메시지")
+        triggers.emit(Unit)
+        awaitEvents<KakaoEvent.MessageCreated>(1)
+
+        // The feed first: the message still has its text from before.
+        insertFeed(groupId, aliceId, """{"feedType":25,"logId":$target,"hidden":true,"targetRevision":1}""")
+        triggers.emit(Unit)
+        awaitEvents<KakaoEvent.Feed>(1)
+        // Something else is committed meanwhile, and a message comes: neither reports the edit.
+        val other = insertChat(groupId, aliceId, "다른 메시지")
+        triggers.emit(Unit)
+        assertEquals(other, awaitEvents<KakaoEvent.MessageCreated>(1).single().chat.id)
+        assertTrue(skipped.none { it is KakaoEvent.MessageModified })
+
+        rewriteChat(target, aliceId, "고친 메시지", revision = 1, before = listOf("원래 메시지"))
+        triggers.emit(Unit)
+        val modified = awaitEvents<KakaoEvent.MessageModified>(1).single()
+        assertEquals("고친 메시지", modified.target?.message)
+        assertEquals(listOf("원래 메시지"), modified.target?.previousVersions?.map(MessageVersion::message))
+
+        // Reported once: later commits don't bring it again.
+        insertChat(groupId, aliceId, "또 다른 메시지")
+        triggers.emit(Unit)
+        awaitEvents<KakaoEvent.MessageCreated>(1)
+        assertTrue(skipped.none { it is KakaoEvent.MessageModified })
+    }
+
+    @Test
+    fun `an edit is reported as the message is when it can't wait`() = runBlocking {
+        val impatient = DatabaseDecoder(
+            DecoderOptions(dir.absolutePath, selfName = "나", editWaitMillis = 0), JdbcSqliteSession.factory,
+        )
+        try {
+            impatient.open()
+            impatient.start(scope, triggers) { events.send(it) }
+            val target = insertChat(groupId, aliceId, "원래 메시지")
+            // A message the database doesn't have, and one KakaoTalk hasn't rewritten.
+            insertFeed(groupId, aliceId, """{"feedType":25,"logId":123456,"hidden":true,"targetRevision":1}""")
+            insertFeed(groupId, aliceId, """{"feedType":25,"logId":$target,"hidden":true,"targetRevision":1}""")
+            triggers.emit(Unit)
+
+            val (missing, behind) = awaitEvents<KakaoEvent.MessageModified>(2)
+            assertEquals(123456L, missing.logId)
+            assertNull(missing.target)
+            assertEquals(1, behind.revision)
+            assertEquals("원래 메시지", behind.target?.message)
+            assertEquals(false, behind.target?.isModified)
+        } finally {
+            impatient.close()
+        }
     }
 
     @Test
@@ -737,18 +929,32 @@ class DatabaseDecoderTest {
     private fun e(userId: Long, text: String) = KakaoCrypto.encrypt(userId, enc, text)
 
     /**
-     * What newer KakaoTalk versions do: no db2.friends, the friend list in crypto_user_database (plain here, see
-     * JdbcSqliteSession.factoryWithUserDb), with the columns Iris reads. Returns the writer of that database.
+     * What KakaoTalk 26.4 and later do: no db2.friends, the friend list in crypto_user_database (plain here, see
+     * JdbcSqliteSession.factoryWithUserDb), with columns KakaoTalk 26.10.2 has. With [channelsStayInDb2], what 25.4
+     * to 26.3 do: db2.friends stays, with the Kakao channels only, and there is no talk_channel. Returns the writer
+     * of that database.
      */
-    private fun moveFriendsToUserDb(): Connection {
-        sub.exec("DROP TABLE friends")
+    private fun moveFriendsToUserDb(channelsStayInDb2: Boolean = false): Connection {
+        if (channelsStayInDb2) {
+            sub.exec("DELETE FROM friends")
+            sub.exec("INSERT INTO friends (id, name, type, user_type, enc) VALUES ($channelId, '${e(selfId, "카카오 채널")}', 1, 1, $enc)")
+        } else {
+            sub.exec("DROP TABLE friends")
+        }
         val userDb = DriverManager.getConnection("jdbc:sqlite:${dir.resolve(DecoderOptions.USER_DB)}")
         userDb.exec("PRAGMA journal_mode=WAL")
-        userDb.exec("CREATE TABLE user (id INTEGER PRIMARY KEY, nickname TEXT, profile_image_url TEXT, status_message TEXT)")
-        userDb.exec("CREATE TABLE talk_channel (id INTEGER PRIMARY KEY, name TEXT)")
-        userDb.exec("INSERT INTO user (id, nickname) VALUES ($selfId, '나')")
-        userDb.exec("INSERT INTO user (id, nickname, profile_image_url) VALUES ($aliceId, 'Alice', 'http://img/alice.jpg')")
-        userDb.exec("INSERT INTO talk_channel (id, name) VALUES ($channelId, '카카오 채널')")
+        userDb.exec("""CREATE TABLE user (_id INTEGER PRIMARY KEY AUTOINCREMENT, id INTEGER NOT NULL, account_id INTEGER,
+            nickname TEXT NOT NULL, profile_image_url TEXT, status_message TEXT, relation INTEGER NOT NULL,
+            friend_nickname TEXT)""")
+        if (!channelsStayInDb2)
+            userDb.exec("CREATE TABLE talk_channel (id INTEGER PRIMARY KEY, name TEXT)")
+        userDb.exec("INSERT INTO user (id, nickname, relation) VALUES ($selfId, '나', 0)")
+        userDb.exec("""INSERT INTO user (id, account_id, nickname, profile_image_url, relation, friend_nickname)
+            VALUES ($aliceId, 77, 'Alice', 'http://img/alice.jpg', 1, '앨리스')""")
+        // Someone met in a chat: KakaoTalk keeps their profile there too.
+        userDb.exec("INSERT INTO user (id, nickname, relation) VALUES ($strangerId, 'Stranger', 0)")
+        if (!channelsStayInDb2)
+            userDb.exec("INSERT INTO talk_channel (id, name) VALUES ($channelId, '카카오 채널')")
         return userDb
     }
 
@@ -783,6 +989,29 @@ class DatabaseDecoderTest {
             it.executeUpdate()
         }
         return logId
+    }
+
+    /** What KakaoTalk does to the row of an edited message: the new text, and in `v` the revision and the texts before. */
+    private fun rewriteChat(logId: Long, userId: Long, message: String, revision: Int, before: List<String>) {
+        val log = buildJsonArray {
+            before.forEachIndexed { index, text ->
+                addJsonObject {
+                    put("message", KakaoCrypto.encrypt(userId, enc, text))
+                    put("revision", index)
+                    put("enc", enc)
+                }
+            }
+        }
+        val v = buildJsonObject {
+            put("enc", enc); put("origin", "MSG"); put("isMine", false); put("c", "x")
+            put("modifyRevision", revision)
+            // Text holding JSON, as KakaoTalk writes it.
+            put("modifyLog", log.toString())
+        }
+        main.prepareStatement("UPDATE chat_logs SET message = ?, v = ? WHERE id = ?").use {
+            it.setString(1, KakaoCrypto.encrypt(userId, enc, message)); it.setString(2, v.toString()); it.setLong(3, logId)
+            it.executeUpdate()
+        }
     }
 
     private fun drain(): List<KakaoEvent> = buildList {

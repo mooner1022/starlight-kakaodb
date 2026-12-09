@@ -42,7 +42,7 @@ enum class KakaoTable(
         "_id", "contact_id", "id", "type", "uuid", "phone_number", "raw_phone_number", "name", "phonetic_name",
         "profile_image_url", "full_profile_image_url", "original_profile_image_url", "status_message", "chat_id",
         "brand_new", "blocked", "favorite", "position", "v", "board_v", "ext", "nick_name", "user_type",
-        "story_user_id", "accout_id", "linked_services", "hidden", "purged", "suspended", "member_type",
+        "story_user_id", "account_id", "linked_services", "hidden", "purged", "suspended", "member_type",
         "involved_chat_ids", "contact_name", "enc", "created_at", "new_badge_updated_at", "new_badge_seen_at",
         "status_action_token", "mute_until_at",
     )),
@@ -61,16 +61,21 @@ enum class KakaoTable(
         "privilege", "report", "enc", "v",
     )),
 
-    // crypto_user_database, where newer KakaoTalk versions moved db2.friends. Only `id`, `nickname` and
-    // `profile_image_url` of `user` are known for sure (Iris reads them); the rest are guesses after db2.friends.
+    // crypto_user_database, where KakaoTalk moved db2.friends: the people to `user` in 25.4, the Kakao channels to
+    // `talk_channel` in 26.4, which dropped db2.friends. The columns are those of the tables' CREATE TABLE statements
+    // (every one listed here is in `user` since 25.4.0 and in `talk_channel` since 26.4.0, up to 26.10.2); the file is
+    // encrypted as a whole, so there is no `enc`. `nickname` is the user's own name, `friend_nickname` the one the
+    // user gave them; `relation` is 1, 2 or 3 for friends (what KakaoTalk's own friend list queries ask for),
+    // something else for people only met in chats.
     USER("main", "user", listOf(
-        "id", "nickname", "name", "nick_name", "contact_name", "status_message", "profile_image_url",
-        "full_profile_image_url", "original_profile_image_url", "board_v", "user_type", "uuid", "phone_number",
-        "account_id", "accout_id", "favorite", "hidden", "blocked", "purged", "suspended", "created_at", "enc",
+        "id", "account_id", "nickname", "friend_nickname", "contact_name", "status_message", "profile_image_url",
+        "full_profile_image_url", "original_profile_image_url", "relation", "user_type", "phone_number",
+        "favorite", "hidden", "blocked", "purged", "suspended", "created_at",
     ), KakaoDatabase.USER),
     /** Kakao channels (plus friends) the user talks to, which have no `user` row. */
     TALK_CHANNEL("main", "talk_channel", listOf(
-        "id", "name", "profile_image_url",
+        "id", "name", "profile_image_url", "full_profile_image_url", "original_profile_image_url", "status_message",
+        "uuid", "user_type", "account_id",
     ), KakaoDatabase.USER);
 
     /** What SQL names the table by, on the session of its [database]. */

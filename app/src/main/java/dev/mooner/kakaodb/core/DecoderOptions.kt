@@ -23,6 +23,11 @@ data class DecoderOptions(
      * a reset is rare, and is noticed up to this much later, rows added meanwhile going unreported. 0: every time.
      */
     val resetCheckIntervalMillis: Long = 10_000L,
+    /**
+     * How long, at most, an edit waits for KakaoTalk to rewrite the edited message's row after storing the feed that
+     * tells of it, before it is reported with the row as it is.
+     */
+    val editWaitMillis: Long = 10_000L,
     /** First wait before reopening a connection that broke and couldn't be reopened; doubles on each failure. */
     val reconnectDelayMillis: Long = 2_000L,
     /** Longest wait between attempts to reopen a broken connection. */

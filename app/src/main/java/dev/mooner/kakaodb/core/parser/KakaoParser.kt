@@ -38,6 +38,12 @@ fun Row.toChatData(): ChatData {
         ?.let { KakaoCrypto.decryptOrRaw(userId, v.enc, it) }
         ?.let(::parseJsonOrNull)
     val obj = attachment as? JsonObject
+    // LARGE_VIDEO and LARGE_FILE are read as the video or file they are.
+    val mediaType = when (type) {
+        ChatType.LARGE_VIDEO -> ChatType.VIDEO
+        ChatType.LARGE_FILE  -> ChatType.FILE
+        else                 -> type
+    }
 
     return ChatData(
         pk              = long("_id") ?: 0L,
@@ -59,12 +65,35 @@ fun Row.toChatData(): ChatData {
         feed            = if (type == ChatType.FEED) parseFeed(message) else null,
         mentions        = obj?.let { parseMentions(it["mentions"]) }.orEmpty(),
         reply           = if (type == ChatType.REPLY) obj?.let(::parseReply) else null,
-        media           = obj?.let { parseMedia(type, it) }.orEmpty(),
+        media           = obj?.let { parseMedia(mediaType, it) }.orEmpty(),
         location        = if (type == ChatType.MAP) obj?.let(::parseLocation) else null,
         emoticon        = if (type?.isEmoticon == true) obj?.let(::parseEmoticon) else null,
         threadId        = long("thread_id")?.takeIf { it != 0L },
         scope           = int("scope"),
+        previousVersions = if (v.modifyRevision > 0) parsePreviousVersions(string("v"), userId) else emptyList(),
     )
+}
+
+/**
+ * What an edited message was before, from its row's `v`: `modifyLog` there is a JSON array as text,
+ * `[{"message": <encrypted as the row's is>, "revision": 0, "enc": 31}]`, one entry for each text the message had
+ * (seen with KakaoTalk 26.9.1). Entries that can't be read are left out.
+ */
+fun parsePreviousVersions(v: String?, userId: Long): List<MessageVersion> {
+    val log = (v?.let(::parseJsonOrNull) as? JsonObject)?.get("modifyLog") ?: return emptyList()
+    val entries = when (log) {
+        is JsonArray     -> log
+        is JsonPrimitive -> log.contentOrNull?.let(::parseJsonOrNull) as? JsonArray
+        else             -> null
+    } ?: return emptyList()
+    return entries.mapNotNull { entry ->
+        val obj = entry as? JsonObject ?: return@mapNotNull null
+        val message = obj.primitive("message")?.contentOrNull ?: return@mapNotNull null
+        MessageVersion(
+            revision = obj.int("revision") ?: return@mapNotNull null,
+            message  = KakaoCrypto.decryptOrRaw(userId, obj.int("enc") ?: 0, message).orEmpty(),
+        )
+    }.sortedBy(MessageVersion::revision)
 }
 
 /**
@@ -237,6 +266,14 @@ private fun Row.decrypted(column: String, selfId: Long, enc: Int): String? =
         ?.let { KakaoCrypto.decryptOrRaw(selfId, enc, it) }
         ?.takeIf { it.isNotEmpty() && it != JSON_EMPTY_OBJ }
 
+/**
+ * A row of db2.friends. Until KakaoTalk 25.3 it holds everyone KakaoTalk keeps a profile of; from 25.4 to 26.3 only
+ * the Kakao channels (`user_type` 1 and 2), the people having moved to crypto_user_database; 26.4 dropped it.
+ *
+ * `type` is what crypto_user_database.user calls `relation` (KakaoTalk copies one to the other when it moves the
+ * rows, and a purged row becomes "unknown"): see [FRIEND_RELATIONS]. `member_type`, KakaoTalk's own test until 25.3
+ * ("1:Friend, 0:Not Freind"), is only asked when there is no `type`: later versions keep the column but not its value.
+ */
 fun Row.toFriend(selfId: Long): NormalUserData? {
     val id  = long("id") ?: return null
     val enc = int("enc") ?: 0
@@ -244,6 +281,8 @@ fun Row.toFriend(selfId: Long): NormalUserData? {
 
     val boardV = dec("board_v")?.let(::parseJsonOrNull)
     val nickName = dec("nick_name")
+    val userType = int("user_type")
+    val purged   = bool("purged")
     return NormalUserData(
         id                      = id,
         name                    = dec("name") ?: nickName ?: "Unknown($id)",
@@ -255,69 +294,90 @@ fun Row.toFriend(selfId: Long): NormalUserData? {
         thumbnailImageURL       = dec("profile_image_url"),
         backgroundImageURL      = boardV.stringField("originalBackgroundImageUrl"),
         animatedProfileImageURL = boardV.stringField("originalAnimatedProfileImageUrl"),
-        userType                = int("user_type"),
+        userType                = userType,
         phoneNumber             = dec("phone_number"),
         contactName             = dec("contact_name"),
         uuid                    = dec("uuid"),
-        accountId               = long("accout_id"),
+        accountId               = long("account_id"),
         favorite                = bool("favorite") ?: false,
         hidden                  = bool("hidden") ?: false,
         blocked                 = bool("blocked") ?: false,
-        purged                  = bool("purged") ?: false,
+        purged                  = purged ?: false,
         suspended               = bool("suspended") ?: false,
+        isFriend                = userType !in CHANNEL_USER_TYPES && purged != true
+            && (int("type")?.let { it in FRIEND_RELATIONS } ?: int("member_type")?.let { it == 1 } ?: true),
     )
 }
 
 // ---------------------------------------------------------------- crypto_user_database
 
 /**
- * A row of crypto_user_database.user, where newer KakaoTalk versions keep the friend list. The file itself is
- * encrypted (SQLCipher), so the values are plain; an `enc` column, if one shows up, is honored as in db2.friends.
- *
- * Iris resolves names from `nickname`, checked on a device; `name` and `nick_name` are db2.friends' names, kept as
- * fallbacks in case a version brings them back.
+ * The `relation` (crypto_user_database.user) or `type` (db2.friends) of the users in the friend list: 1 a friend who
+ * isn't in the contacts, 2 one who is, 3 a mutual friend. It is what KakaoTalk's own queries for the friend list ask
+ * for, and the numbers are the same from KakaoTalk 25.3 to 26.10. The others aren't friends: 0 and -1 (only in the
+ * contacts...), -2 recommended, -3 blocked (deleted), -4 unknown, 9 deactivated, -10 the user, 1000 an open profile.
  */
-fun Row.toUserDbFriend(selfId: Long): NormalUserData? {
-    val id  = long("id") ?: return null
-    val enc = int("enc") ?: 0
-    fun text(column: String) =
-        if (enc > 0) decrypted(column, selfId, enc)
-        else string(column)?.takeIf { it.isNotEmpty() && it != JSON_EMPTY_OBJ }
+val FRIEND_RELATIONS: Set<Int> = setOf(1, 2, 3)
 
-    val boardV    = text("board_v")?.let(::parseJsonOrNull)
-    val nickname  = text("nickname")
+/** The `user_type` of Kakao channels: the rows KakaoTalk 26.4 moved from db2.friends to talk_channel. */
+val CHANNEL_USER_TYPES: Set<Int> = setOf(1, 2)
+
+/**
+ * A row of crypto_user_database.user, where KakaoTalk keeps the people db2.friends had since 25.4. The file itself
+ * is encrypted (SQLCipher), so the values are plain. `nickname` is the user's own name (db2.friends.name),
+ * `friend_nickname` the name the user gave them (db2.friends.nick_name), `relation` what db2.friends.type was: the
+ * table had all of them from the start.
+ */
+fun Row.toUserDbFriend(): NormalUserData? {
+    val id = long("id") ?: return null
+    fun text(column: String) = string(column)?.takeIf { it.isNotEmpty() && it != JSON_EMPTY_OBJ }
+
     val thumbnail = text("profile_image_url")
     val full      = text("full_profile_image_url")
     return NormalUserData(
-        id                      = id,
-        name                    = nickname ?: text("name") ?: text("nick_name") ?: "Unknown($id)",
-        nickName                = text("nick_name") ?: nickname,
-        statusMessage           = text("status_message"),
-        createdAt               = long("created_at"),
-        profileImageURL         = text("original_profile_image_url") ?: full ?: thumbnail,
-        fullProfileImageURL     = full,
-        thumbnailImageURL       = thumbnail,
-        backgroundImageURL      = boardV.stringField("originalBackgroundImageUrl"),
-        animatedProfileImageURL = boardV.stringField("originalAnimatedProfileImageUrl"),
-        userType                = int("user_type"),
-        phoneNumber             = text("phone_number"),
-        contactName             = text("contact_name"),
-        uuid                    = text("uuid"),
-        accountId               = long("account_id") ?: long("accout_id"),
-        favorite                = bool("favorite") ?: false,
-        hidden                  = bool("hidden") ?: false,
-        blocked                 = bool("blocked") ?: false,
-        purged                  = bool("purged") ?: false,
-        suspended               = bool("suspended") ?: false,
+        id                  = id,
+        name                = text("nickname") ?: "Unknown($id)",
+        nickName            = text("friend_nickname"),
+        statusMessage       = text("status_message"),
+        createdAt           = long("created_at"),
+        profileImageURL     = text("original_profile_image_url") ?: full ?: thumbnail,
+        fullProfileImageURL = full,
+        thumbnailImageURL   = thumbnail,
+        userType            = int("user_type"),
+        phoneNumber         = text("phone_number"),
+        contactName         = text("contact_name"),
+        accountId           = long("account_id"),
+        favorite            = bool("favorite") ?: false,
+        hidden              = bool("hidden") ?: false,
+        blocked             = bool("blocked") ?: false,
+        purged              = bool("purged") ?: false,
+        suspended           = bool("suspended") ?: false,
+        isFriend            = int("relation")?.let { it in FRIEND_RELATIONS } ?: true,
     )
 }
 
-/** A Kakao channel of crypto_user_database.talk_channel: no `user` row, only a name. Null without one. */
+/**
+ * A Kakao channel of crypto_user_database.talk_channel (from KakaoTalk 26.4; in db2.friends before): no `user` row,
+ * only a name. Null without one. Not a friend: channels are added, not befriended.
+ */
 fun Row.toTalkChannelUser(): NormalUserData? {
     val id   = long("id") ?: return null
     val name = string("name")?.takeIf(String::isNotEmpty) ?: return null
-    val image = string("profile_image_url")?.takeIf(String::isNotEmpty)
-    return NormalUserData(id = id, name = name, profileImageURL = image, thumbnailImageURL = image)
+    fun text(column: String) = string(column)?.takeIf(String::isNotEmpty)
+    val thumbnail = text("profile_image_url")
+    val full      = text("full_profile_image_url")
+    return NormalUserData(
+        id                  = id,
+        name                = name,
+        statusMessage       = text("status_message"),
+        profileImageURL     = text("original_profile_image_url") ?: full ?: thumbnail,
+        fullProfileImageURL = full,
+        thumbnailImageURL   = thumbnail,
+        userType            = int("user_type"),
+        uuid                = text("uuid"),
+        accountId           = long("account_id"),
+        isFriend            = false,
+    )
 }
 
 fun Row.toOpenChatMember(selfId: Long): OpenChatMemberData? {

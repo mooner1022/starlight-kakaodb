@@ -61,7 +61,8 @@ class KakaoClient internal constructor() {
         query { getRooms().map(mapper::room) }
 
     /**
-     * The user's KakaoTalk friends.
+     * The user's KakaoTalk friends: the people on the friend list, without the others KakaoTalk keeps a profile of
+     * (people met in a chat room, recommended friends).
      *
      * Empty in direct mode when this KakaoTalk keeps its friends in `crypto_user_database`, which only root and shared
      * UID modes read; the plugin status shows a warning then, and friends show as users of kind `unknown`.

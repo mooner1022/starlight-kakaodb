@@ -36,8 +36,9 @@ import kotlin.concurrent.thread
  *
  * Unlike the root helper, which the plugin starts from its own asset, this one is installed by hand and can be left
  * behind by a plugin update: it reports its build, and [prepare] warns when it isn't [BuildConfig.SHARED_HELPER_BUILD].
- * Such a helper still serves KakaoTalk versions before 26.10; with 26.10's account folders, [prepare] fails telling the
- * user to update it.
+ * Such a helper is only asked what it knows (see [prepareDatabases]), which is enough to find the databases unless
+ * several folders hold them; one from before KakaoTalk 26.10's account folders still serves earlier KakaoTalk versions,
+ * and with account folders [prepare] fails telling the user to update it.
  */
 internal class SharedAccess : DatabaseAccess {
 
@@ -50,7 +51,7 @@ internal class SharedAccess : DatabaseAccess {
             connect(RootHelper.SESSION_TIMEOUT_MILLIS).use { helper ->
                 val outdated = helper.build != BuildConfig.SHARED_HELPER_BUILD
                 val result = try {
-                    helper.channel.prepareDatabases(dir) { file ->
+                    helper.channel.prepareDatabases(dir, findsDatabases = !outdated) { file ->
                         tr(
                             "${file.path} doesn't exist. Open KakaoTalk and sign in, then connect again.",
                             "${file.path} 파일이 없어요. 카카오톡을 실행해 로그인한 뒤 다시 연결하세요.",

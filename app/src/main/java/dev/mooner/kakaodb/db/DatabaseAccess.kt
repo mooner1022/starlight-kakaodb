@@ -21,9 +21,9 @@ interface DatabaseAccess {
     val mode: AccessMode
 
     /**
-     * Gets the database files in [dir] ready to be opened with [sessionFactory], or tells why they can't be. When [dir]
-     * has no KakaoTalk.db, the most recently used account folder in it that has one is taken (KakaoTalk 26.10 moved
-     * the databases there, see [KakaoLayout]): [AccessResult.Ready.dir] says which folder to read.
+     * Gets the database files in [dir] ready to be opened with [sessionFactory], or tells why they can't be. They may
+     * be in [dir] or in an account folder in it (KakaoTalk 26.10+), and in more than one of those: the folder to read
+     * is chosen as [KakaoLayout.databaseDirs] tells, and [AccessResult.Ready.dir] says which it is.
      */
     fun prepare(dir: File): AccessResult
 
@@ -65,22 +65,25 @@ internal fun walFilesMissing(name: String, missing: String): String =
     )
 
 /**
- * What the log says when the databases were found in an account folder of [dir]: [accounts], the one used first.
- * Several are there when KakaoTalk was signed in with another account before.
+ * What the log says about where the databases are read, when that isn't plainly [dir]: [found] are the folders they
+ * could be read from ([dir] itself or account folders in it), the one read first. Several are there when KakaoTalk
+ * holds several accounts, or was signed in with another account before.
  */
-internal fun accountFolderNotes(dir: File, accounts: List<File>): List<String> {
-    val used = accounts.first()
-    val notes = mutableListOf(
-        tr(
+internal fun databaseFolderNotes(dir: File, found: List<File>): List<String> {
+    val used = found.firstOrNull() ?: return emptyList()
+    val notes = mutableListOf<String>()
+    if (used != dir)
+        notes += tr(
             "This KakaoTalk keeps its databases in an account folder: reading ${used.path}",
             "이 카카오톡은 데이터베이스를 계정 폴더에 둬요. ${used.path}을 읽어요.",
         )
-    )
-    if (accounts.size > 1)
+    if (found.size > 1) {
+        val others = found.drop(1).joinToString { it.path }
         notes += tr(
-            "${dir.path} has ${accounts.size} account folders (${accounts.joinToString { it.name }}): the most recently used one is read. To read another, set the database folder to it.",
-            "${dir.path}에 계정 폴더가 ${accounts.size}개 있어요 (${accounts.joinToString { it.name }}). 가장 최근에 쓰인 폴더를 읽어요. 다른 폴더를 읽으려면 데이터베이스 폴더를 그 폴더로 지정하세요.",
+            "KakaoTalk's databases are in ${found.size} folders: ${used.path}, the most recently written, is read (not $others). To read an account folder whatever was written last, set the database folder to it.",
+            "카카오톡 데이터베이스가 ${found.size}개 폴더에 있어요. 가장 최근에 쓰인 ${used.path}을 읽어요 (읽지 않는 폴더: $others). 최근 기록과 상관없이 특정 계정 폴더를 읽으려면 데이터베이스 폴더를 그 폴더로 지정하세요.",
         )
+    }
     return notes
 }
 
@@ -116,12 +119,8 @@ object DirectAccess : DatabaseAccess {
 
     /** Account folders are only found when this process can list [dir]. */
     override fun prepare(dir: File): AccessResult {
-        if (!File(dir, DecoderOptions.MAIN_DB).exists()) {
-            val accounts = KakaoLayout.accountDirs(dir)
-            if (accounts.isNotEmpty())
-                return checkReadable(accounts.first()).withNotes(accountFolderNotes(dir, accounts))
-        }
-        return checkReadable(dir)
+        val found = KakaoLayout.databaseDirs(dir)
+        return checkReadable(found.firstOrNull() ?: dir).withNotes(databaseFolderNotes(dir, found))
     }
 
     override fun fileChanges(dir: File): Flow<Unit> =
@@ -181,7 +180,10 @@ class RootAccess(helperApk: File) : DatabaseAccess {
     override fun prepare(dir: File): AccessResult =
         try {
             RootHelper.connect(apk, RootHelper.SESSION_TIMEOUT_MILLIS).use { channel ->
-                channel.prepareDatabases(dir) { file -> tr("${file.path} doesn't exist", "${file.path} 파일이 없어요") }
+                // The helper is this plugin's own, started from its asset.
+                channel.prepareDatabases(dir, findsDatabases = true) { file ->
+                    tr("${file.path} doesn't exist", "${file.path} 파일이 없어요")
+                }
             }
         } catch (e: RootException) {
             AccessResult.Failed(e.message ?: e.toString(), retryable = e.retryable)
@@ -202,49 +204,94 @@ class RootAccess(helperApk: File) : DatabaseAccess {
 
 private val DB_FILES = listOf(DecoderOptions.MAIN_DB, DecoderOptions.SUB_DB)
 
-/** The most account folders a helper's answer is taken to list; more means the stream is out of step. */
-private const val MAX_ACCOUNT_DIRS = 1_000
+/** The most folders a helper's answer is taken to list; more means the stream is out of step. */
+private const val MAX_FOUND_DIRS = 1_000
 
 /**
- * Has the helper on this channel (root or shared UID) check the databases in [dir], or, when [dir] has no KakaoTalk.db,
- * in its most recently used account folder (KakaoTalk 26.10+). [missing] says that a file isn't there. Throws an
- * [IOException] when the helper fails or goes away.
+ * Has the helper on this channel (root or shared UID) check the databases of [dir], in the folder [databaseFolders]
+ * finds them in. [missing] says that a file isn't there. Throws an [IOException] when the helper fails or goes away.
  */
-internal fun RootChannel.prepareDatabases(dir: File, missing: (File) -> String): AccessResult {
-    val masks = checkFiles(dir)
-        ?: return AccessResult.Failed(tr("${dir.path} doesn't exist", "${dir.path} 폴더가 없어요"))
-    // Only then: a helper from before account folders doesn't know the op, and ends the connection on it.
-    if ((masks.getValue(DecoderOptions.MAIN_DB) and Protocol.FILE_EXISTS) == 0) {
-        val accounts = findAccounts(dir)
-        if (accounts.isNotEmpty()) {
-            val account = accounts.first()
-            val accountMasks = checkFiles(account)
-                ?: return AccessResult.Failed(tr("${account.path} doesn't exist", "${account.path} 폴더가 없어요"))
-            return checkMasks(account, accountMasks, missing).withNotes(accountFolderNotes(dir, accounts))
-        }
-    }
-    return checkMasks(dir, masks, missing)
+internal fun RootChannel.prepareDatabases(dir: File, findsDatabases: Boolean, missing: (File) -> String): AccessResult {
+    val folders = databaseFolders(dir, findsDatabases)
+    val used = folders.used
+    val masks = folders.masks
+        ?: return AccessResult.Failed(tr("${used.path} doesn't exist", "${used.path} 폴더가 없어요"))
+    return checkMasks(used, masks, missing).withNotes(databaseFolderNotes(dir, folders.found))
 }
 
-/** The helper's [Protocol.FILE_EXISTS]... mask of each of [DB_FILES] in [dir]; null when [dir] doesn't exist. */
-private fun RootChannel.checkFiles(dir: File): Map<String, Int>? {
+/**
+ * Where a helper found the databases of a database folder: [found] as [KakaoLayout.databaseDirs] tells them, and
+ * [used], the first of them or the database folder itself when there are none, with the helper's
+ * [Protocol.FILE_EXISTS]... [masks] of its files by name. [masks] is null when [used] doesn't exist.
+ */
+internal class HelperFolders(val found: List<File>, val used: File, val masks: Map<String, Int>?)
+
+/**
+ * Asks the helper on this channel where the databases of [dir] are: in [dir] or in an account folder in it (KakaoTalk
+ * 26.10+), whichever [KakaoLayout.databaseDirs] puts first.
+ *
+ * [findsDatabases]: the helper knows [Protocol.OP_FIND_DATABASES]. An installed shared UID helper may be older, and a
+ * helper ends the connection on an op it doesn't know. Such a one is asked what it does know (see [foldersOfOlderHelper]).
+ */
+internal fun RootChannel.databaseFolders(dir: File, findsDatabases: Boolean): HelperFolders {
+    val masks = checkFiles(dir)
+        ?: return HelperFolders(emptyList(), dir, null)
+    val found = if (findsDatabases) findFolders(Protocol.OP_FIND_DATABASES, dir) else foldersOfOlderHelper(dir, masks)
+    val used = found.firstOrNull() ?: dir
+    return HelperFolders(found, used, if (used == dir) masks else checkFiles(used))
+}
+
+/**
+ * [KakaoLayout.databaseDirs] of [dir] as far as a helper from before [Protocol.OP_FIND_DATABASES] can tell, [masks]
+ * being its answer for [dir] itself. It can't tell when [dir] was last written, so [dir] is read whenever it has both
+ * databases, as such a helper's plugin did; but not for a KakaoTalk.db alone, which is what KakaoTalk 26.10 leaves there
+ * before anyone signs in, next to the account folder it then uses.
+ *
+ * The account folders are only asked for when [dir] isn't enough: a helper from before those (KakaoTalk up to 26.9, all
+ * it can serve) ends the connection on that op too.
+ */
+private fun RootChannel.foldersOfOlderHelper(dir: File, masks: Map<String, Int>): List<File> {
+    if (masks.exist())
+        return listOf(dir)
+    val accounts = findFolders(Protocol.OP_FIND_ACCOUNTS, dir)
+    val used = accounts.filter { checkFiles(it)?.exist() == true }
+    return when {
+        used.isNotEmpty() -> used
+        (masks.getValue(DecoderOptions.MAIN_DB) and Protocol.FILE_EXISTS) != 0 -> listOf(dir)
+        else -> accounts
+    }
+}
+
+/** Whether every one of the files is there. */
+private fun Map<String, Int>.exist(): Boolean =
+    values.all { (it and Protocol.FILE_EXISTS) != 0 }
+
+/** The helper's [Protocol.FILE_EXISTS]... mask of each of [names] in [dir]; null when [dir] doesn't exist. */
+private fun RootChannel.checkFiles(dir: File, names: List<String> = DB_FILES): Map<String, Int>? {
     send(Protocol.OP_CHECK) {
         writeString(dir.path)
-        writeNames(DB_FILES)
+        writeNames(names)
     }
     expectOk()
     val exists = input.readBoolean()
-    val masks = DB_FILES.associateWith { input.readUnsignedByte() }
+    val masks = names.associateWith { input.readUnsignedByte() }
     return masks.takeIf { exists }
 }
 
-/** See [Protocol.OP_FIND_ACCOUNTS]. */
-private fun RootChannel.findAccounts(dir: File): List<File> {
-    send(Protocol.OP_FIND_ACCOUNTS) { writeString(dir.path) }
+/**
+ * Whether the helper sees crypto_user_database in [dir]: KakaoTalk before 25.4 has none, which isn't a failure to
+ * open it. Every helper build answers this.
+ */
+internal fun RootChannel.hasUserDatabase(dir: File): Boolean =
+    checkFiles(dir, listOf(DecoderOptions.USER_DB))?.exist() == true
+
+/** The folders the helper answers [op] with for [dir]: [Protocol.OP_FIND_DATABASES] or [Protocol.OP_FIND_ACCOUNTS]. */
+private fun RootChannel.findFolders(op: Int, dir: File): List<File> {
+    send(op) { writeString(dir.path) }
     expectOk()
     val count = input.readInt()
-    if (count !in 0..MAX_ACCOUNT_DIRS)
-        throw IOException("Bad account folder count from the helper: $count")
+    if (count !in 0..MAX_FOUND_DIRS)
+        throw IOException("Bad folder count from the helper: $count")
     return List(count) { File(Protocol.readString(input)) }
 }
 

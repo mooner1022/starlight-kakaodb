@@ -434,7 +434,10 @@ public final class RootDaemon {
                             check();
                             break;
                         case Protocol.OP_FIND_ACCOUNTS:
-                            findAccounts();
+                            findDirs(false);
+                            break;
+                        case Protocol.OP_FIND_DATABASES:
+                            findDirs(true);
                             break;
                         case Protocol.OP_OPEN:
                             open(Protocol.readString(in));
@@ -505,20 +508,25 @@ public final class RootDaemon {
             }
         }
 
-        /** KakaoTalk 26.10's account folders in a database directory: only those, whatever else is in it. */
-        private void findAccounts() throws IOException {
+        /**
+         * The folders of a database directory that hold KakaoTalk.db: only those, whatever else is in it. Its account
+         * folders (KakaoTalk 26.10+), or with [withDir] the directory itself too, the one to read first.
+         */
+        private void findDirs(boolean withDir) throws IOException {
             File dir = new File(Protocol.readString(in));
-            List<File> accounts;
+            List<File> found;
             try {
-                accounts = KakaoLayout.accountDirs(checkedDir(dir));
+                File canonical = checkedDir(dir);
+                // Under the path asked with: the plugin tells its own folder among them by it.
+                found = withDir ? KakaoLayout.databaseDirs(dir) : KakaoLayout.accountDirs(canonical);
             } catch (RuntimeException | IOException e) {
                 fail(e);
                 return;
             }
             out.writeByte(Protocol.STATUS_OK);
-            out.writeInt(accounts.size());
-            for (File account : accounts)
-                Protocol.writeString(out, account.getPath());
+            out.writeInt(found.size());
+            for (File folder : found)
+                Protocol.writeString(out, folder.getPath());
         }
 
         private void open(String path) throws IOException {

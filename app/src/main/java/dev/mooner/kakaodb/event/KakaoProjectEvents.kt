@@ -7,6 +7,7 @@ import dev.mooner.kakaodb.script.KakaoMemberRoleChangedEvent
 import dev.mooner.kakaodb.script.KakaoMessageDeletedEvent
 import dev.mooner.kakaodb.script.KakaoMessageEvent
 import dev.mooner.kakaodb.script.KakaoMessageHiddenEvent
+import dev.mooner.kakaodb.script.KakaoMessageModifiedEvent
 import dev.mooner.kakaodb.utils.tr
 import dev.mooner.starlight.plugincore.chat.DeletedMessage
 import dev.mooner.starlight.plugincore.chat.Message
@@ -99,6 +100,28 @@ class KakaoMessageDeleteEvent : KakaoProjectEvent(
     argType = KakaoMessageDeletedEvent::class,
     commentEnglish = "Called when a message is deleted for everyone.",
     commentKorean = "메시지가 모두에게서 삭제되면 호출됩니다.",
+)
+
+/**
+ * A message was edited ("메시지 수정"); calls the script's `onKakaoMessageModified(event)`.
+ *
+ * KakaoTalk rewrites the message in place, so no `onKakaoMessage` comes for the new text: this event does, for any
+ * message of any room, with the text it had before.
+ *
+ * @param event The edit: `event.message` is the message with its new text, and `event.message.previousText` the text
+ *   the edit replaced.
+ * @see guide:events
+ */
+class KakaoMessageModifyEvent : KakaoProjectEvent(
+    id = "modify",
+    functionName = "onKakaoMessageModified",
+    english = "KakaoTalk message edited (DB)",
+    korean = "카카오톡 메시지 수정 (DB)",
+    descriptionEnglish = "When a message is edited",
+    descriptionKorean = "메시지가 수정될 때",
+    argType = KakaoMessageModifiedEvent::class,
+    commentEnglish = "Called when a message is edited.",
+    commentKorean = "메시지가 수정되면 호출됩니다.",
 )
 
 /**

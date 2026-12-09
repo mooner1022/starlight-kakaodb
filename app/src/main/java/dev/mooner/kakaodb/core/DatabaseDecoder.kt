@@ -47,6 +47,9 @@ class DatabaseDecoder(
     /** Unknown feed types already told about (see reportUnknownFeed). */
     private val reportedFeedTypes = HashSet<Int>()
 
+    /** Edits whose message KakaoTalk hasn't rewritten yet (see [PendingEdit]), the earliest first. */
+    private val pendingEdits = ArrayList<PendingEdit>()
+
     // crypto_user_database, while it holds the friend list (see openUserDatabase). Accessed on the dispatcher only.
     private var mUserSession: ISqliteSession? = null
     private var userSchema: KakaoSchema? = null
@@ -116,6 +119,8 @@ class DatabaseDecoder(
                 return@withContext
             openSession()
             lastSeenPk = currentMaxPk()
+            // Just read: the look for a reset table (resetCheckDue) isn't due before its interval.
+            lastResetCheckAt = System.currentTimeMillis()
             val (id, name) = resolveSelf()
             selfID = id
             selfName = name
@@ -255,6 +260,8 @@ class DatabaseDecoder(
         var cursor = lastSeenPk
         var refreshed = false
         val events: MutableList<KakaoEvent> = arrayListOf()
+        // Edits this poll found waiting, kept only once it is through: read again, its rows would add them again.
+        val waiting = ArrayList<PendingEdit>()
         val sql = chatLogs.select("_id > ?", "ORDER BY _id LIMIT ?")
         while (true) {
             val rows = session.query(sql, cursor, options.batchSize, mapper = ::readLog)
@@ -270,7 +277,7 @@ class DatabaseDecoder(
             val chats = rows.mapNotNull(LogRow::chat)
             prefetchFriends(chats.map(ChatData::userId))
             for (chat in chats)
-                collectEventsOrSkip(chat, events)
+                collectEventsOrSkip(chat, events, waiting)
             if (rows.size < options.batchSize)
                 break
         }
@@ -284,8 +291,13 @@ class DatabaseDecoder(
                 cache.invalidateAll()
             }
         }
+        // After this poll's rows, in which KakaoTalk may have told of the rewrite. A query per edit that waits: few do,
+        // and not for long.
+        val settled = pendingEdits.filter { settleEdit(it, events) }
         lastSeenPk = cursor
         lastMainVersion = mainVersion
+        pendingEdits.removeAll(settled.toSet())
+        pendingEdits += waiting
         return events
     }
 
@@ -317,9 +329,15 @@ class DatabaseDecoder(
             }
             lastDb2Version = db2Version
         }
-        if (!friends.available)
-            checkUserDatabase()
+        checkUserDatabase()
     }
+
+    /**
+     * An edit (the MODIFY_MESSAGE feed [chat] in [room]) of the message [logId] to [revision], found at [since], which
+     * KakaoTalk hasn't rewritten yet: the feed and the rewrite are separate writes, and the rewrite may be the later
+     * one (KakaoTalk fetches what it doesn't have yet). Looked at again on every poll, see [settleEdit].
+     */
+    private class PendingEdit(val chat: ChatData, val room: RoomData, val logId: Long, val revision: Int?, val since: Long)
 
     /** A chat_logs row; [chat] is null when the row can't be read, which mustn't hold up the rows after it. */
     private class LogRow(val pk: Long, val chat: ChatData?)
@@ -340,20 +358,23 @@ class DatabaseDecoder(
      * [collectEvents], or nothing for [chat] when that fails for a reason of its own (a bug, odd data), which mustn't
      * hold up the rows after it either. A broken connection still fails the poll, to be read again.
      */
-    private fun collectEventsOrSkip(chat: ChatData, out: MutableList<KakaoEvent>) {
+    private fun collectEventsOrSkip(chat: ChatData, out: MutableList<KakaoEvent>, waiting: MutableList<PendingEdit>) {
         val mark = out.size
+        val waitingMark = waiting.size
         try {
-            collectEvents(chat, out)
+            collectEvents(chat, out, waiting)
         } catch (e: SessionException) {
             throw e
         } catch (e: RuntimeException) {
             while (out.size > mark)
                 out.removeAt(out.lastIndex)
+            while (waiting.size > waitingMark)
+                waiting.removeAt(waiting.lastIndex)
             logger.error(e) { "Skipping chat_logs row ${chat.pk} (log ${chat.id}): $e" }
         }
     }
 
-    private fun collectEvents(chat: ChatData, out: MutableList<KakaoEvent>) {
+    private fun collectEvents(chat: ChatData, out: MutableList<KakaoEvent>, waiting: MutableList<PendingEdit>) {
         val feed = chat.feed
         if (feed != null) {
             // A feed changes who is in the room: drop that room and its affected members only.
@@ -378,10 +399,12 @@ class DatabaseDecoder(
         if (feed.fieldsUnreadable)
             logger.warn { "Feed in ${room.name} with fields that can't be read, reported as a feed only: ${chat.message}" }
         out += KakaoEvent.Feed(chat, room, feed)
-        collectFeedEvents(chat, room, feed, out)
+        collectFeedEvents(chat, room, feed, out, waiting)
     }
 
-    private fun collectFeedEvents(chat: ChatData, room: RoomData, feed: FeedData, out: MutableList<KakaoEvent>) {
+    private fun collectFeedEvents(
+        chat: ChatData, room: RoomData, feed: FeedData, out: MutableList<KakaoEvent>, waiting: MutableList<PendingEdit>,
+    ) {
         fun membersOf(list: List<FeedData.FeedMember>) =
             list.distinctBy(FeedData.FeedMember::userId).map { member(it, room) }
 
@@ -389,6 +412,12 @@ class DatabaseDecoder(
             FeedType.DELETE_TO_ALL -> {
                 val logId = feed.logId ?: return
                 out += KakaoEvent.MessageDeleted(chat, room, logId, chatByLogId(chat.chatId, logId))
+            }
+            FeedType.MODIFY_MESSAGE -> {
+                val logId = feed.logId ?: return
+                val edit = PendingEdit(chat, room, logId, feed.targetRevision, System.currentTimeMillis())
+                if (!settleEdit(edit, out, mayWait = pendingEdits.size + waiting.size < MAX_PENDING_EDITS))
+                    waiting += edit
             }
             FeedType.OPENLINK_REWRITE_FEED, FeedType.MESSAGE_COVERED -> {
                 // Never the feed itself, whose own id a feed's logId may be.
@@ -433,6 +462,27 @@ class DatabaseDecoder(
             null -> reportUnknownFeed(chat, room, feed)
             else -> {}
         }
+    }
+
+    /**
+     * Reports [edit] to [out] once the edited message's row is at the edit's revision, or when there is no waiting for
+     * that: the message isn't in the database, the feed names no revision, the edit has waited
+     * [DecoderOptions.editWaitMillis], or it may not wait at all ([mayWait]). False while it waits.
+     */
+    private fun settleEdit(edit: PendingEdit, out: MutableList<KakaoEvent>, mayWait: Boolean = true): Boolean {
+        val target = chatByLogId(edit.chat.chatId, edit.logId)
+        val behind = target != null && edit.revision != null && target.v.modifyRevision < edit.revision
+        // Due also when the clock went back.
+        val waited = System.currentTimeMillis() - edit.since !in 0 until options.editWaitMillis
+        if (behind && mayWait && !waited)
+            return false
+        if (behind)
+            logger.warn {
+                "Message ${edit.logId} in ${edit.room.name} was edited to revision ${edit.revision}, but KakaoTalk still " +
+                    "has revision ${target?.v?.modifyRevision} of it: reporting the edit with the message as it is."
+            }
+        out += KakaoEvent.MessageModified(edit.chat, edit.room, edit.logId, target, edit.revision)
+        return true
     }
 
     /**
@@ -508,21 +558,22 @@ class DatabaseDecoder(
         return friend(userId)
     }
 
+    /**
+     * The user KakaoTalk keeps a profile of. Where that is depends on the KakaoTalk version (see [FriendSource]):
+     * crypto_user_database comes first where it is read, db2.friends after it for what it doesn't have.
+     */
     private fun friend(userId: Long): NormalUserData? {
-        if (friends.available)
-            return cache.friend(userId) { id ->
-                session.queryFirst(friends.select("id = ?", "LIMIT 1"), id) { it.toFriend(selfID) }
-            }
         if (cache.hasFriend(userId))
             return cache.cachedFriend(userId)
-        // Not cached when crypto_user_database can't be read: the next lookup tries again.
-        val found = fromUserDb { userDb, tables -> Found(userDbFriend(userDb, tables, userId)) }
-            ?: return null
-        cache.putFriend(userId, found.value)
-        return found.value
+        val lookup = lookUpFriends(listOf(userId))
+        val user = lookup.found[userId]
+        // "No such user" isn't cached when crypto_user_database couldn't be read: the next lookup tries again.
+        if (user != null || lookup.complete)
+            cache.putFriend(userId, user)
+        return user
     }
 
-    /** Reads friends missing from the cache with one IN query, instead of one query per user. */
+    /** Reads friends missing from the cache with one IN query per table, instead of one query per user. */
     private fun prefetchFriends(userIds: Collection<Long>) {
         val missing = userIds.asSequence()
             .distinct()
@@ -530,57 +581,88 @@ class DatabaseDecoder(
             .toList()
         if (missing.isEmpty())
             return
-        if (!friends.available) {
-            fromUserDb { userDb, tables -> prefetchUserDbFriends(userDb, tables, missing) }
-            return
-        }
-        for (chunk in missing.chunked(500)) {
-            val placeholders = chunk.joinToString(", ") { "?" }
-            val found = session.query(friends.select("id IN ($placeholders)"), *chunk.toTypedArray()) { it.toFriend(selfID) }
-                .filterNotNull()
-                .associateBy(NormalUserData::id)
-            for (id in chunk)
-                cache.putFriend(id, found[id])
+        val lookup = lookUpFriends(missing)
+        for (id in missing) {
+            val user = lookup.found[id]
+            if (user != null || lookup.complete)
+                cache.putFriend(id, user)
         }
     }
+
+    /**
+     * The users of [ids] KakaoTalk keeps a profile of, by ID. Not [FriendLookup.complete] when
+     * crypto_user_database should have been read and couldn't: the ones missing then may only be missing here.
+     */
+    private fun lookUpFriends(ids: List<Long>): FriendLookup {
+        val found = HashMap<Long, NormalUserData>()
+        var complete = true
+        if (friendSource != FriendSource.Db2) {
+            val inUserDb = fromUserDb { userDb, tables -> userDbFriends(userDb, tables, ids) }
+            if (inUserDb == null)
+                complete = false
+            else
+                found += inUserDb
+        }
+        if (friends.available) {
+            for (chunk in ids.filter { it !in found }.chunked(500)) {
+                session.query(friends.select("id IN (${placeholders(chunk.size)})"), *chunk.toTypedArray()) { it.toFriend(selfID) }
+                    .filterNotNull()
+                    .associateByTo(found, NormalUserData::id)
+            }
+        }
+        return FriendLookup(found, complete)
+    }
+
+    private class FriendLookup(val found: Map<Long, NormalUserData>, val complete: Boolean)
 
     private fun allFriends(): List<NormalUserData> {
         if (cache.allFriendsLoaded)
             return cache.cachedFriends()
-        val all = if (friends.available)
-            session.query(friends.select()) { it.toFriend(selfID) }.filterNotNull()
-        else
-            // `user` may hold more than the friend list: the columns logged at open may tell them apart.
-            fromUserDb { userDb, tables ->
-                userDb.query(tables[KakaoTable.USER].select()) { it.toUserDbFriend(selfID) }
-                    .filterNotNull()
-                    .filter { it.id != selfID }
+        // Both tables also hold people who aren't friends (met in a chat...), and the user's own row.
+        val all = ArrayList<NormalUserData>()
+        if (friendSource != FriendSource.Db2)
+            all += fromUserDb { userDb, tables ->
+                userDb.query(tables[KakaoTable.USER].select()) { it.toUserDbFriend() }.filterNotNull()
             } ?: return emptyList()
-        cache.putAllFriends(all)
-        return all
+        if (friends.available) {
+            val known = all.mapTo(HashSet()) { it.id }
+            session.query(friends.select()) { it.toFriend(selfID) }
+                .filterNotNull()
+                .filterTo(all) { it.id !in known }
+        }
+        val list = all.filter { it.isFriend && it.id != selfID }
+        cache.putAllFriends(list)
+        return list
     }
 
     // ================================================================ crypto_user_database
 
     /**
-     * Opens crypto_user_database when the friend list is there: newer KakaoTalk versions dropped db2.friends for it.
-     * A failure only costs the friends' names (they show as unknown users) and is retried after
-     * [USER_DB_RETRY_MILLIS].
+     * Opens crypto_user_database where KakaoTalk has one (see [FriendSource]). db2.friends alone holds everyone when
+     * there is none; without db2.friends, a failure costs the friends' names (they show as unknown users) and is
+     * retried after [USER_DB_RETRY_MILLIS].
      */
     private fun openUserDatabase() {
         closeUserDatabase()
-        if (friends.available) {
-            friendSource = FriendSource.Db2
-            return
-        }
         val userDb = try {
             sessionFactory.openUserDatabase(options.baseDBPath)
+        } catch (e: NoSuchDatabaseException) {
+            if (friends.available) {
+                friendSource = FriendSource.Db2
+                return
+            }
+            return userDatabaseFailed("Couldn't open ${DecoderOptions.USER_DB}", e)
         } catch (e: Exception) {
             return userDatabaseFailed("Couldn't open ${DecoderOptions.USER_DB}", e)
         }
         if (userDb == null) {
+            // This process reads the files itself then, so it can tell whether there is one.
+            if (friends.available && !File(options.baseDBPath, DecoderOptions.USER_DB).exists()) {
+                friendSource = FriendSource.Db2
+                return
+            }
             friendSource = FriendSource.UserDatabaseUnsupported
-            logger.warn { "db2.friends is missing and ${DecoderOptions.USER_DB} can't be read here: friends show as unknown users" }
+            logger.warn { "Friends are in ${DecoderOptions.USER_DB}, which can't be read here: they show as unknown users" }
             return
         }
         val tables = try {
@@ -592,6 +674,10 @@ class DatabaseDecoder(
         val users = tables[KakaoTable.USER]
         if (!users.available) {
             runCatching { userDb.close() }
+            if (friends.available) {
+                friendSource = FriendSource.Db2
+                return
+            }
             return userDatabaseFailed("${KakaoTable.USER.label} doesn't exist", null)
         }
         mUserSession = userDb
@@ -600,8 +686,14 @@ class DatabaseDecoder(
         friendSource = FriendSource.UserDatabase
         // Names may have changed while it couldn't be read.
         cache.invalidateFriends()
-        // Most of its columns are guesses (see KakaoTable.USER): what is really there helps to map them.
-        logger.info { "Friends are read from ${KakaoTable.USER.label}, columns: ${users.columns.sorted()}" }
+        logger.info {
+            val channels = when {
+                tables[KakaoTable.TALK_CHANNEL].available -> KakaoTable.TALK_CHANNEL.label
+                friends.available -> KakaoTable.FRIENDS.label
+                else -> "nowhere"
+            }
+            "Friends are read from ${KakaoTable.USER.label}, Kakao channels from $channels"
+        }
     }
 
     private fun userDatabaseFailed(message: String, error: Exception?) {
@@ -638,21 +730,13 @@ class DatabaseDecoder(
         }
     }
 
-    private fun userDbFriend(userDb: ISqliteSession, tables: KakaoSchema, userId: Long): NormalUserData? {
+    /** The users of [ids] crypto_user_database has, by ID: people, and the Kakao channels KakaoTalk 26.4 moved there. */
+    private fun userDbFriends(userDb: ISqliteSession, tables: KakaoSchema, ids: List<Long>): Map<Long, NormalUserData> {
         val users = tables[KakaoTable.USER]
         val channels = tables[KakaoTable.TALK_CHANNEL]
-        return userDb.queryFirst(users.select("id = ?", "LIMIT 1"), userId) { it.toUserDbFriend(selfID) }
-            ?: if (channels.available)
-                userDb.queryFirst(channels.select("id = ?", "LIMIT 1"), userId) { it.toTalkChannelUser() }
-            else null
-    }
-
-    private fun prefetchUserDbFriends(userDb: ISqliteSession, tables: KakaoSchema, ids: List<Long>) {
-        val users = tables[KakaoTable.USER]
-        val channels = tables[KakaoTable.TALK_CHANNEL]
+        val found = HashMap<Long, NormalUserData>()
         for (chunk in ids.chunked(500)) {
-            val found = HashMap<Long, NormalUserData>()
-            userDb.query(users.select("id IN (${placeholders(chunk.size)})"), *chunk.toTypedArray()) { it.toUserDbFriend(selfID) }
+            userDb.query(users.select("id IN (${placeholders(chunk.size)})"), *chunk.toTypedArray()) { it.toUserDbFriend() }
                 .filterNotNull()
                 .associateByTo(found, NormalUserData::id)
             val rest = chunk.filter { it !in found }
@@ -660,9 +744,8 @@ class DatabaseDecoder(
                 userDb.query(channels.select("id IN (${placeholders(rest.size)})"), *rest.toTypedArray()) { it.toTalkChannelUser() }
                     .filterNotNull()
                     .associateByTo(found, NormalUserData::id)
-            for (id in chunk)
-                cache.putFriend(id, found[id])
         }
+        return found
     }
 
     /** crypto_user_database changes when friends do; their names also make rooms' names. */
@@ -680,8 +763,6 @@ class DatabaseDecoder(
     private fun placeholders(count: Int): String =
         List(count) { "?" }.joinToString(", ")
 
-    /** Tells "found nothing" (a value of null) apart from "couldn't look" (no Found at all). */
-    private class Found<T>(val value: T)
 
     /** The room's open link, when members can be looked up by it (see [KakaoTable.OPEN_CHAT_MEMBER]). */
     private fun memberLinkOf(room: RoomData): Long? =
@@ -972,6 +1053,9 @@ class DatabaseDecoder(
         }
 
     private companion object {
+        /** The most edits that wait for their message to be rewritten; past it, an edit is reported as the row is. */
+        const val MAX_PENDING_EDITS = 64
+
         const val MAX_NAMES_IN_ROOM_NAME = 4
 
         /** reconnectDelayMillis doubles at most this many times (the max delay usually caps it first). */
@@ -996,13 +1080,18 @@ sealed class DecoderHealth {
     data class Lost(val reason: String, val since: Long, val retryAt: Long) : DecoderHealth()
 }
 
-/** Where the decoder reads the friend list from. */
+/**
+ * Where the decoder reads the friend list from. KakaoTalk moved it in two steps:
+ * - until 25.3, db2.friends holds everyone: people and Kakao channels;
+ * - from 25.4 to 26.3, people are in crypto_user_database.user and db2.friends keeps the channels only;
+ * - from 26.4, channels are in crypto_user_database.talk_channel and db2.friends is gone.
+ */
 sealed class FriendSource {
 
-    /** KakaoTalk2.db's friends table (older KakaoTalk versions). */
+    /** KakaoTalk2.db's friends table alone: there is no crypto_user_database (KakaoTalk until 25.3). */
     data object Db2 : FriendSource()
 
-    /** crypto_user_database (newer versions). */
+    /** crypto_user_database (KakaoTalk 25.4 and later), and db2.friends for the Kakao channels while it is there. */
     data object UserDatabase : FriendSource()
 
     /** The friend list is in crypto_user_database, which the session factory can't read (only root mode does). */

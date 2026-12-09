@@ -58,6 +58,7 @@ data class RoomData(
     val isMemoChat: Boolean
         get() = type == Type.MemoChat
 
+    /** chat_rooms.type, as KakaoTalk writes it (the same from KakaoTalk 25.3.0 to 26.10.2; the later ones came in between). */
     @Serializable
     enum class Type {
         PlusChat,
@@ -72,9 +73,17 @@ data class RoomData(
         PlusChatList,
         ItemDetailChat,
         KeywordLogList,
+        ThreadList,
         Ad,
+        GlobalAd,
         EventRoom,
         StorageBox,
+        ChatWidget,
+        OpenLinkTextBanner,
+        PartnerChat,
+        SocialNotification,
+        Kanana,
+        Aoa,
         Unknown;
 
         companion object {

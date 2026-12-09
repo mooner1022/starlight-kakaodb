@@ -30,14 +30,18 @@ interface ISqliteSession : AutoCloseable {
 /** A database error from a session's driver (JDBC, Android SQLite...). */
 class SessionException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
+/** A database file that isn't there, as told by a driver that would have read it (see [SessionFactory]). */
+class NoSuchDatabaseException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
 /** Opens a session on KakaoTalk.db with KakaoTalk2.db attached as `db2`. */
 fun interface SessionFactory {
 
     fun open(mainPath: String, subPath: String): ISqliteSession
 
     /**
-     * Opens a session on crypto_user_database in [dbDir] (as `main`), where newer KakaoTalk versions keep the friend
-     * list. It is encrypted with SQLCipher: null when this driver can't read it. Throws when it can but fails.
+     * Opens a session on crypto_user_database in [dbDir] (as `main`), where KakaoTalk keeps the friend list since
+     * 25.4. It is encrypted with SQLCipher: null when this driver can't read it. Throws when it can but fails, a
+     * [NoSuchDatabaseException] when the file isn't there (KakaoTalk before 25.4).
      */
     fun openUserDatabase(dbDir: String): ISqliteSession? = null
 }

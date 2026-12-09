@@ -37,7 +37,10 @@ class KakaoUser internal constructor(
      */
     val name: String = displayName ?: data.name
 
-    /** What the database knows the user as: `self`, `friend`, `open_member` or `unknown`. */
+    /**
+     * What the database knows the user as: `self`, `friend` (someone KakaoTalk keeps a profile of: a friend, or
+     * someone met in a chat, see [isFriend]), `open_member` or `unknown`.
+     */
     val kind: String = when (data) {
         is SelfUserData       -> "self"
         is NormalUserData     -> "friend"
@@ -55,7 +58,7 @@ class KakaoUser internal constructor(
         else                  -> null
     }
 
-    /** The friend's status message; `null` for users who aren't friends. */
+    /** The status message of a user of kind `friend`; `null` for other users, and if they have none. */
     val statusMessage: String? = (data as? NormalUserData)?.statusMessage
 
     /** The member's role in the open chat: `HOST`, `MANAGER`, `NORMAL`, `BOT` or `UNKNOWN`; `null` outside open chats. */
@@ -65,9 +68,9 @@ class KakaoUser internal constructor(
     @get:JvmName("getIsMe")
     val isMe: Boolean = data is SelfUserData || data.id == selfId
 
-    /** Whether the user is a KakaoTalk friend. */
+    /** Whether the user is in the user's KakaoTalk friend list. */
     @get:JvmName("getIsFriend")
-    val isFriend: Boolean = data is NormalUserData
+    val isFriend: Boolean = data is NormalUserData && data.isFriend
 
     /** Whether the user is the open chat's host. */
     @get:JvmName("getIsHost")

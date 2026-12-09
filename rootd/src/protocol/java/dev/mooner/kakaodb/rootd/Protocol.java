@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets;
  * <p>Every request is an op byte followed by its arguments. Replies start with {@link #STATUS_OK} or
  * {@link #STATUS_ERROR} followed by a message. A connection is either a session (OPEN and ATTACH, or OPEN_USER_DB,
  * then QUERY... until it is closed, the database closing with it) or a watch (WATCH, then {@link #EVENT_CHANGED} bytes
- * until it is closed). CHECK and FIND_ACCOUNTS may come first on either.
+ * until it is closed). CHECK, FIND_ACCOUNTS and FIND_DATABASES may come first on either.
  */
 public final class Protocol {
 
@@ -23,7 +23,7 @@ public final class Protocol {
      * doesn't know an op ends the connection, and the plugin tells the user to update it. A bump makes every installed
      * shared helper refuse the plugin until it is patched again, which an op only some setups need isn't worth.
      * 4: the shared helper's reply carries its build ({@link #SHARED_DESCRIPTOR}).
-     * Ops added to 4 since: {@link #OP_FIND_ACCOUNTS}.
+     * Ops added to 4 since: {@link #OP_FIND_ACCOUNTS}, {@link #OP_FIND_DATABASES}.
      */
     public static final int VERSION = 4;
 
@@ -71,9 +71,15 @@ public final class Protocol {
     public static final int OP_OPEN_USER_DB = 7;
     /**
      * dir -> OK, count, paths: the folders directly in dir that hold KakaoTalk.db, the most recently written first
-     * (KakaoTalk 26.10's account folders, see {@link KakaoLayout}). Nothing else about dir is told.
+     * (KakaoTalk 26.10's account folders, see {@link KakaoLayout}). Nothing else about dir is told. What plugins before
+     * {@link #OP_FIND_DATABASES} ask, and what this plugin asks a helper from before it.
      */
     public static final int OP_FIND_ACCOUNTS = 8;
+    /**
+     * dir -> OK, count, paths: where the databases to read may be, dir itself or the account folders directly in it,
+     * the one to read first ({@link KakaoLayout#databaseDirs}). Nothing else about dir is told.
+     */
+    public static final int OP_FIND_DATABASES = 9;
 
     public static final int STATUS_OK = 0;
     public static final int STATUS_ERROR = 1;

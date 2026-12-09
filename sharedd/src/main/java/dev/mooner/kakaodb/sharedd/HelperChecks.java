@@ -21,7 +21,7 @@ final class HelperChecks {
     private HelperChecks() {}
 
     private static final String MAIN_DB = KakaoLayout.MAIN_DB;
-    private static final String SUB_DB = "KakaoTalk2.db";
+    private static final String SUB_DB = KakaoLayout.SUB_DB;
     private static final String USER_DB = "crypto_user_database";
 
     /** In order of severity. */
@@ -131,14 +131,12 @@ final class HelperChecks {
     }
 
     /**
-     * Where the plugin finds the databases in [dir], as it does: there, or in KakaoTalk 26.10's most recently used
-     * account folder. [dir] itself when neither has them.
+     * Where the plugin finds the databases in [dir], as it does: there or in one of KakaoTalk 26.10's account folders
+     * (see KakaoLayout.databaseDirs). [dir] itself when neither has them.
      */
     private static File databaseFolder(File dir) {
-        if (new File(dir, MAIN_DB).isFile())
-            return dir;
-        List<File> accounts = KakaoLayout.accountDirs(dir);
-        return accounts.isEmpty() ? dir : accounts.get(0);
+        List<File> found = KakaoLayout.databaseDirs(dir);
+        return found.isEmpty() ? dir : found.get(0);
     }
 
     private static Check databases(Context context, File dir, File dbDir) {

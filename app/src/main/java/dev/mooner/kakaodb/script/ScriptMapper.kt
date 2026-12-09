@@ -49,6 +49,12 @@ internal class ScriptMapper(val selfId: Long) {
                 messageId = event.logId.toString(),
                 message = event.target?.let { message(it, room) },
             )
+            is KakaoEvent.MessageModified   -> KakaoMessageModifiedEvent(
+                room, logId, actor, createdAt,
+                messageId = event.logId.toString(),
+                message = event.target?.let { message(it, room) },
+                revision = event.revision ?: 0,
+            )
             is KakaoEvent.MessageHidden     -> KakaoMessageHiddenEvent(
                 room, logId, actor, createdAt,
                 messageIds = event.logIds.map(Long::toString),

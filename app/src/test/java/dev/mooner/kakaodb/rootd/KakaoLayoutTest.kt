@@ -72,6 +72,81 @@ class KakaoLayoutTest {
         assertEquals(emptyList(), KakaoLayout.accountDirs(File(app, "missing")))
     }
 
+    private fun databaseDirs(dir: File = databases): List<String> =
+        KakaoLayout.databaseDirs(dir).map { it.relativeTo(databases).path.ifEmpty { "." } }
+
+    @Test
+    fun `before 26-10, and for an account kept from then, the databases are read where they were`() {
+        file(databases, "KakaoTalk.db")
+        file(databases, "KakaoTalk2.db")
+        // What 26.10 adds for such an account: no folder of its own.
+        file(databases, "emoticon_common.db")
+
+        assertEquals(listOf("."), databaseDirs())
+    }
+
+    @Test
+    fun `the KakaoTalk_db a fresh 26-10 leaves in databases isn't read for the account folder's`() {
+        // Opened before signing in, and written later than the account's here: still not an account's.
+        file(databases, "KakaoTalk.db", modified = 9_000_000L)
+        file(databases, "0123456789abcdef/KakaoTalk.db", modified = 1_000_000L)
+        file(databases, "0123456789abcdef/KakaoTalk2.db")
+
+        assertEquals(listOf("0123456789abcdef"), databaseDirs())
+    }
+
+    @Test
+    fun `of an account left in databases and one in a folder, the one written last is read first`() {
+        file(databases, "KakaoTalk.db", modified = 1_000_000L)
+        file(databases, "KakaoTalk2.db")
+        file(databases, "acct/KakaoTalk.db", modified = 2_000_000L)
+        file(databases, "acct/KakaoTalk2.db")
+        assertEquals(listOf("acct", "."), databaseDirs())
+
+        // The account in databases is the one in use again: commits go to its -wal.
+        file(databases, "KakaoTalk.db-wal", modified = 3_000_000L)
+        assertEquals(listOf(".", "acct"), databaseDirs())
+    }
+
+    @Test
+    fun `folders written at the same time come with databases first, then by name`() {
+        for (folder in listOf("f/", "", "e/")) {
+            file(databases, "${folder}KakaoTalk.db", modified = 1_000_000L)
+            file(databases, "${folder}KakaoTalk2.db")
+        }
+        assertEquals(listOf(".", "e", "f"), databaseDirs())
+    }
+
+    @Test
+    fun `account folders without KakaoTalk2_db are only told when no folder has both`() {
+        file(databases, "new/KakaoTalk.db", modified = 2_000_000L)
+        file(databases, "old/KakaoTalk.db", modified = 1_000_000L)
+        assertEquals(listOf("new", "old"), databaseDirs())
+
+        file(databases, "old/KakaoTalk2.db")
+        assertEquals(listOf("old"), databaseDirs())
+    }
+
+    @Test
+    fun `an account folder given as the database folder is the only one read`() {
+        file(databases, "KakaoTalk.db", modified = 3_000_000L)
+        file(databases, "KakaoTalk2.db")
+        file(databases, "a1/KakaoTalk.db", modified = 1_000_000L)
+        file(databases, "a1/KakaoTalk2.db")
+        file(databases, "b2/KakaoTalk.db", modified = 2_000_000L)
+        file(databases, "b2/KakaoTalk2.db")
+
+        assertEquals(listOf("a1"), databaseDirs(File(databases, "a1")))
+    }
+
+    @Test
+    fun `a folder without KakaoTalk_db anywhere has no databases to read`() {
+        file(databases, "emoticon_common.db")
+        file(databases, "c3/KakaoTalk2.db")
+        assertEquals(emptyList(), databaseDirs())
+        assertEquals(emptyList(), databaseDirs(File(app, "missing")))
+    }
+
     @Test
     fun `an account folder belongs to the data directory above databases`() {
         val account = File(databases, "0123456789abcdef")

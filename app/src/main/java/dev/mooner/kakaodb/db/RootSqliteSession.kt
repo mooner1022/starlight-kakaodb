@@ -1,12 +1,15 @@
 package dev.mooner.kakaodb.db
 
+import dev.mooner.kakaodb.core.DecoderOptions
 import dev.mooner.kakaodb.core.sqlite.ISqliteSession
+import dev.mooner.kakaodb.core.sqlite.NoSuchDatabaseException
 import dev.mooner.kakaodb.core.sqlite.Row
 import dev.mooner.kakaodb.core.sqlite.SQL_IDENTIFIER
 import dev.mooner.kakaodb.core.sqlite.SessionException
 import dev.mooner.kakaodb.core.sqlite.SessionFactory
 import dev.mooner.kakaodb.rootd.Protocol
 import java.io.DataOutputStream
+import java.io.File
 import java.io.IOException
 
 /**
@@ -143,8 +146,13 @@ internal class RootSqliteSession(connect: () -> RootChannel, openOp: Int, target
                     }
                 }
 
-            override fun openUserDatabase(dbDir: String): ISqliteSession =
-                RootSqliteSession(connect, Protocol.OP_OPEN_USER_DB, dbDir)
+            override fun openUserDatabase(dbDir: String): ISqliteSession {
+                // Asked first: the helper's error for a missing file is only text. When asking fails, opening tells why.
+                val missing = runCatching { connect().use { !it.hasUserDatabase(File(dbDir)) } }.getOrDefault(false)
+                if (missing)
+                    throw NoSuchDatabaseException("${DecoderOptions.USER_DB} isn't in $dbDir")
+                return RootSqliteSession(connect, Protocol.OP_OPEN_USER_DB, dbDir)
+            }
         }
     }
 }

@@ -7,13 +7,13 @@
 
 - 방 알림을 꺼 두었거나 카카오톡을 보고 있어도 메시지를 받습니다.
 - 정확한 방/유저 ID, 멘션, 답장 원본, 미디어 정보를 함께 받습니다.
-- 메시지 삭제, 가리기, 입장, 퇴장, 강퇴, 부방장·방장 변경 같은 피드 이벤트를 받습니다.
+- 메시지 삭제, 수정, 가리기, 입장, 퇴장, 강퇴, 부방장·방장 변경 같은 피드 이벤트를 받습니다.
 - 방 목록, 멤버, 친구, 지난 메시지, 안 읽은 사람 수를 조회할 수 있습니다.
 
 ## 요구 사항
 
 - StarLight nightly (플러그인 API 1.0.0). StarLight 1.1.0(스냅샷 1000147) 이상에서는 StarLight AI가 이 플러그인의 API·이벤트 설명과 가이드를 읽어요(아래 "StarLight AI 문서").
-- 플러그인이 카카오톡 DB 파일을 **읽을 수 있어야** 합니다. 카카오톡의 비공개 폴더(`/data/data/com.kakao.talk/databases`, 카카오톡 26.10부터는 그 안의 계정 폴더)에 있는 파일이라 보통은 읽을 수 없습니다.
+- 플러그인이 카카오톡 DB 파일을 **읽을 수 있어야** 합니다. 카카오톡의 비공개 폴더(`/data/data/com.kakao.talk/databases`, 카카오톡 26.10 이상에서 새로 로그인한 계정은 그 안의 계정 폴더)에 있는 파일이라 보통은 읽을 수 없습니다.
   - **직접 모드**(현재 지원): 파일을 이미 읽을 수 있는 경우입니다. 권한을 직접 설정했거나, SELinux가 꺼진 환경(redroid 등)이거나, 파일을 다른 곳으로 복사해 두고 그 폴더를 지정한 경우가 해당돼요.
     - SQLite는 WAL 모드 DB를 읽기 전용으로 열 때도 `-shm` 파일에 쓰기 권한이 필요해요. 폴더에는 실행(x) 권한이 있어야 하고, 파일 변경을 바로 감지하려면 폴더 읽기(r) 권한도 있어야 해요.
   - **루트 모드**: 루팅된 기기(Android 10 이상)용입니다. su로 루트 도우미를 띄워 카카오톡 DB를 그 자리에서 읽어요. 아래 "루트 모드" 참고.
@@ -63,7 +63,7 @@ kakaodb.setup.keyPassword=...
 | | 연결/연결 끊기, 다시 연결 | |
 | | 자동 연결 | 플러그인이 켜지면 바로 연결합니다. |
 | 데이터베이스 | 접근 방식 | 직접 / 루트 / 공유 UID. 공유 UID의 처음 패치·설치는 초기 설정에서 해요. |
-| | 데이터베이스 폴더 | `KakaoTalk.db`와 `KakaoTalk2.db`가 있는 폴더입니다. 기본값은 `/data/data/com.kakao.talk/databases`예요. 카카오톡 26.10부터는 DB가 이 안의 계정 폴더(`databases/<16자리 hex>`)에 있는데, 연결할 때마다 알아서 찾아요. 계정 폴더가 여러 개면 가장 최근에 쓰인 폴더를 읽고, 다른 폴더를 읽으려면 그 폴더를 직접 지정하면 돼요. |
+| | 데이터베이스 폴더 | `KakaoTalk.db`와 `KakaoTalk2.db`가 있는 폴더입니다. 기본값은 `/data/data/com.kakao.talk/databases`예요. 카카오톡 26.10 이상에서는 DB가 이 폴더에 있을 수도, 이 안의 계정 폴더(`databases/<16자리 hex>`)에 있을 수도 있는데, 연결할 때마다 알아서 찾아요(아래 "카카오톡 26.10의 계정 폴더"). 특정 계정 폴더만 읽으려면 그 폴더를 직접 지정하면 돼요. |
 | | 변경 확인 주기 | 파일 변경 감지와 별도로 주기적으로 확인하는 간격입니다(끔/0.5/1/2/5초, 기본 1초). |
 | 이벤트 | 내 메시지 무시 | 기본값은 켜짐이에요. 봇이 보낸 메시지로 다시 이벤트가 발생하는 걸 막아요. |
 | | onMessage 호환 이벤트, onMessageDeleted 호환 이벤트 | 아래 "호환 이벤트" 참고 |
@@ -75,6 +75,17 @@ kakaodb.setup.keyPassword=...
 | 로그 | 이벤트 로그, 디버그 로그 | |
 
 데이터베이스 관련 설정을 바꾸면 연결된 상태에서 자동으로 다시 연결합니다. 연결에 실패한 상태나 연결하는 도중에 바꿨을 때도 새 설정으로 다시 시도해요.
+
+### 카카오톡 26.10의 계정 폴더
+
+카카오톡 26.10은 여러 계정을 지원하면서 DB 위치를 계정마다 다르게 잡아요 (26.10.2 기준).
+
+- **26.9 이하**: `databases/`에 `KakaoTalk.db`, `KakaoTalk2.db`가 있어요.
+- **26.9 이하에서 로그인한 채로 업데이트한 계정**: 파일을 옮기지 않고 `databases/`를 그대로 써요.
+- **26.10 이상에서 새로 로그인한 계정**: `databases/<16자리 hex>/`에 둬요. 이때도 로그인 전에 만들어진 빈 `KakaoTalk.db`가 `databases/`에 남아 있을 수 있어요.
+- 계정을 바꾸거나 여러 계정을 쓰면 `databases/`와 계정 폴더 여러 곳에 DB가 함께 있을 수 있어요.
+
+그래서 플러그인은 데이터베이스 폴더와 그 바로 아래 폴더 중 `KakaoTalk.db`와 `KakaoTalk2.db`가 모두 있는 곳을 찾고, 여러 곳이면 가장 최근에 기록된 곳(`KakaoTalk.db`와 `KakaoTalk.db-wal`의 수정 시각)을 읽어요. 어느 폴더를 읽는지, 다른 후보가 있었는지는 연결할 때 로그에 남겨요. 여러 계정을 함께 쓴다면 이 선택이 원하는 계정과 다를 수 있으니, 데이터베이스 폴더를 그 계정 폴더로 직접 지정하세요. 계정 폴더를 지정하면 그 폴더만 읽어요.
 
 ### 연결 실패와 자동 재시도
 
@@ -131,7 +142,7 @@ kakaodb.setup.keyPassword=...
 
 도우미 앱 화면에서 설치된 도우미 빌드를 확인할 수 있어요.
 
-카카오톡 26.10 이상에서는 도우미도 계정 폴더를 아는 빌드여야 해요. 이전 도우미는 이전 카카오톡에서는 그대로 동작하지만, 계정 폴더는 열지 못해서 연결이 실패하고 위 순서대로 도우미를 다시 설치하라고 안내해요.
+카카오톡 26.10 이상에서는 도우미도 계정 폴더를 아는 빌드(플러그인 0.2.1 이상의 도우미)여야 해요. 그 전 도우미는 이전 카카오톡에서는 그대로 동작하지만, 계정 폴더는 열지 못해서 연결이 실패하고 위 순서대로 도우미를 다시 설치하라고 안내해요. 0.2.1·0.2.2의 도우미로도 계정 폴더를 찾지만, `databases/`와 계정 폴더 양쪽에 DB가 있을 때 어느 쪽이 최근에 기록됐는지는 알려 주지 못해서 `databases/`를 읽어요. 이때는 도우미를 다시 설치하세요.
 
 서명 키는 StarLight의 비공개 플러그인 데이터에 저장됩니다. StarLight를 삭제하거나 플러그인을 데이터와 함께 제거하기 전에 플러그인 설정의 **서명 키 백업**으로 PKCS#12 파일을 저장하세요. 새 설치에서는 처음 패치하기 전에 플러그인 설정의 **서명 키 복원**을 사용합니다. 기존 키가 있는 경우 덮어쓰지 않습니다. 이전 설정 도구의 키도 백업·복원으로 옮길 수 있으니 이전이 끝나기 전에 해당 앱을 삭제하지 마세요. 공유 UID 지원 여부는 Android 버전과 기기 환경에 따라 다를 수 있습니다.
 
@@ -157,11 +168,20 @@ Android 10 이상에서는 다른 앱 데이터에 SELinux MLS 카테고리가 �
 
 ### 친구 목록 (`crypto_user_database`)
 
-최근 카카오톡은 `KakaoTalk2.db`의 `friends` 테이블을 없애고, 친구 목록을 SQLCipher로 암호화된 `crypto_user_database`의 `user` 테이블로 옮겼어요. 그래서 `db2.friends`가 없으면 이 파일에서 친구를 읽어요.
+카카오톡은 `KakaoTalk2.db`의 `friends` 테이블에 있던 친구 목록을 SQLCipher로 암호화된 `crypto_user_database`로 두 번에 걸쳐 옮겼어요. 플러그인은 연결할 때 어느 쪽이 있는지 보고 맞춰 읽어요.
+
+| 카카오톡 버전 | 사람(친구, 대화방에서 만난 사람) | 카카오 채널 |
+|---|---|---|
+| 25.3 이하 | `db2.friends` | `db2.friends` |
+| 25.4 ~ 26.3 | `crypto_user_database`의 `user` | `db2.friends` (채널만 남아요) |
+| 26.4 이상 | `crypto_user_database`의 `user` | `crypto_user_database`의 `talk_channel` (`db2.friends`는 없어져요) |
+
+25.3.0부터 26.10.2까지 13개 버전의 테이블 정의와 마이그레이션 코드로 확인한 내용이에요. `user`와 `talk_channel`의 컬럼 중 플러그인이 읽는 것은 각각 처음 생긴 버전(25.4.0, 26.4.0)부터 모두 있어요.
 
 - 암호는 저장돼 있지 않고, 카카오톡 DataStore의 `userDbPassPhraseSalt` 값으로 PBKDF2를 돌려 만들어요. 이 값은 카카오톡 26.10부터 `files/datastore/<계정 폴더>/Features.preferences_pb`에, 그 전에는 `files/datastore/Feature_DataStore.pref.preferences_pb`에 있어요(둘 다 없으면 그 계정의 다른 DataStore 파일에서도 찾아요). 루트 도우미(공유 UID 모드에서는 공유 UID 도우미)가 이 값을 읽고 DB를 읽기 전용으로 그 자리에서 열어요.
-- 친구 이름은 `nickname` 컬럼에서 읽고, `user`에 없는 카카오 채널은 `talk_channel`에서 이름을 찾아요. `user`의 나머지 컬럼 구성은 확실하지 않아서, 연결할 때 실제 컬럼 목록을 로그에 남겨요.
-- 루트 모드와 공유 UID 모드에서 읽을 수 있어요. 직접 모드에서는 친구가 "알 수 없는 사용자"로 보이고, 연결 상태에 경고가 떠요.
+- 이름은 `nickname`(상대가 정한 이름), 내가 붙인 이름은 `friend_nickname`에서 읽어요. `db2.friends`에서는 각각 `name`, `nick_name`이에요.
+- 두 테이블 모두 친구가 아닌 사람(채팅방에서 만난 사람)도 들어 있어요. 친구는 `user.relation`(`db2.friends`에서는 `type`)이 1, 2, 3인 행이에요. 카카오톡의 친구 목록 쿼리가 쓰는 기준이고, 카카오톡이 `friends`를 `user`로 옮길 때 `type`을 `relation`에 그대로 넣어요. 값의 뜻은 25.3부터 26.10까지 같아요. `getFriends()`와 `user.isFriend`가 이 값을 따르고, 카카오 채널은 어느 버전에서든 친구로 치지 않아요.
+- `crypto_user_database`는 루트 모드와 공유 UID 모드에서 읽을 수 있어요. 직접 모드에서는 카카오톡 25.4 이상이면 친구가 "알 수 없는 사용자"로 보이고, 연결 상태에 경고가 떠요.
 - 열거나 읽다 실패해도 메시지 이벤트는 계속 전달돼요(친구 이름만 비어요). 연결 상태에 원인이 표시되고, 5분마다 다시 시도해요.
 - 이 부분은 [Iris](https://github.com/dolidolih/Iris)의 구현을 옮겨 왔어요(MIT, `THIRD_PARTY_NOTICES.md` 참고).
 
@@ -173,6 +193,7 @@ Android 10 이상에서는 다른 앱 데이터에 SELinux MLS 카테고리가 �
 |---|---|---|
 | `kakaodb.message.create` | `onKakaoMessage(event)` | `KakaoMessageEvent` (메시지는 `event.message`) |
 | `kakaodb.message.delete` | `onKakaoMessageDeleted(event)` | `KakaoMessageDeletedEvent` |
+| `kakaodb.message.modify` | `onKakaoMessageModified(event)` | `KakaoMessageModifiedEvent` (수정된 메시지는 `event.message`, 수정 전 본문은 `event.message.previousText`. 카카오톡 25.8 이상) |
 | `kakaodb.message.hide` | `onKakaoMessageHidden(event)` | `KakaoMessageHiddenEvent` |
 | `kakaodb.member.join` | `onKakaoMemberJoined(event)` | `KakaoMemberJoinedEvent` |
 | `kakaodb.member.leave` | `onKakaoMemberLeft(event)` | `KakaoMemberLeftEvent` |
@@ -182,6 +203,10 @@ Android 10 이상에서는 다른 앱 데이터에 SELinux MLS 카테고리가 �
 | `kakaodb.compat.on_message_deleted` | `onMessageDeleted(event)` | StarLight `DeletedMessage` |
 
 이벤트는 연결한 뒤에 DB에 새로 추가된 기록에 대해서만 발생합니다. 전역 전원이 꺼져 있으면 전달하지 않아요.
+
+메시지 수정("메시지 수정" 기능)은 카카오톡이 원래 메시지의 기록을 그 자리에서 고쳐 쓰기 때문에 `onKakaoMessage`가 다시 오지 않아요. 대신 `onKakaoMessageModified`가 오고, `event.message`는 고쳐진 뒤의 메시지예요. `event.revision`은 몇 번째 수정인지(1부터)이고, 카카오톡이 아직 본문을 고쳐 쓰지 않았으면 최대 10초까지 기다렸다가 호출해요. 수정 전 본문(`previousText`, `previousTexts`)은 카카오톡이 기록해 두는 25.8부터 읽을 수 있고, 그 전 버전에서는 비어 있어요.
+
+`onKakaoFeed`의 `feedType`에는 별도 이벤트가 없는 피드도 이름으로 들어와요: `OPENLINK_BLIND`·`OPENLINK_ILLEGAL_BLIND`·`TIMECHAT_SAFE_BOT_BLIND`(카카오톡의 메시지 블라인드), `MANAGER_SPEAK_MODE`, `SET_MESSAGE_TTL`, `NOTICE_FEED` 등. 번호는 카카오톡 25.3.0부터 26.10.2까지 바뀐 적이 없어요(`LINKIFY_GIFT_FEED`는 25.4, `NOTICE_FEED`는 26.9에 생겼어요).
 
 ### 호환 이벤트
 
@@ -201,7 +226,7 @@ Android 10 이상에서는 다른 앱 데이터에 SELinux MLS 카테고리가 �
 
 ### KakaoMessage
 
-`onKakaoMessage`·`onKakaoMessageDeleted`의 `event.message`, `onKakaoMessageHidden`의 `event.messages`, 메시지 조회 결과예요. 메시지 자체는 보내기·읽음 처리를 하지 않으니 방(`event.room`, `msg.room`)으로 하세요. 아래에서 `msg`는 `KakaoMessage`를 가리켜요.
+`onKakaoMessage`·`onKakaoMessageDeleted`·`onKakaoMessageModified`의 `event.message`, `onKakaoMessageHidden`의 `event.messages`, 메시지 조회 결과예요. 메시지 자체는 보내기·읽음 처리를 하지 않으니 방(`event.room`, `msg.room`)으로 하세요. 아래에서 `msg`는 `KakaoMessage`를 가리켜요.
 
 | 이름 | 설명 |
 |---|---|
@@ -210,6 +235,8 @@ Android 10 이상에서는 다른 앱 데이터에 SELinux MLS 카테고리가 �
 | `type`, `typeCode` | `TEXT`, `PHOTO`, `REPLY`, `FILE` 등 (모르는 타입은 `UNKNOWN`), 카카오톡 타입 번호 |
 | `createdAt` | 보낸 시각 (ms) |
 | `isMine`, `isDeleted`, `isEmoticon` | |
+| `isModified`, `revision` | 수정된 메시지인지, 수정된 횟수 (수정된 적 없으면 0). `text`는 수정된 뒤의 본문이에요 |
+| `previousTexts`, `previousText` | 수정 전 본문들(복호화됨, 오래된 순)과 마지막 수정 직전의 본문. 수정된 적 없으면 빈 목록과 null |
 | `mentions`, `hasMention`, `mentionsMe` | 멘션 목록(`userId`, `positions`, `length`), 멘션 여부, 나를 멘션했는지 |
 | `replyTo` | 답장 원본: `id`, `senderId`, `text`, `type`, `typeCode`. 스레드 메시지는 아래 참고 |
 | `threadId`, `isThreadMessage`, `scope` | 오픈채팅 스레드(답글): 스레드가 달린 원본 메시지의 로그 ID, 스레드 메시지인지, 카카오톡 scope 값 (1: 채팅방, 3: 채팅방에도 보이는 스레드 메시지) |
@@ -249,7 +276,7 @@ var target = msg.replyTo != null ? msg.replyTo.id : msg.threadId;
 
 ### KakaoUser
 
-`id`, `name`, `kind`(`self`/`friend`/`open_member`/`unknown`), `profileImageUrl`, `fullProfileImageUrl`, `statusMessage`(친구), `memberType`(오픈채팅: `HOST`/`MANAGER`/`NORMAL`/`BOT`), `isMe`, `isFriend`, `isHost`, `isManager`, `toJson()`
+`id`, `name`, `kind`(`self`/`friend`/`open_member`/`unknown`. `friend`는 카카오톡이 프로필을 갖고 있는 사용자로, 친구 목록에 있는지는 `isFriend`로 확인하세요), `profileImageUrl`, `fullProfileImageUrl`, `statusMessage`(친구), `memberType`(오픈채팅: `HOST`/`MANAGER`/`NORMAL`/`BOT`), `isMe`, `isFriend`, `isHost`, `isManager`, `toJson()`
 
 ### 이벤트 공통
 
@@ -313,6 +340,12 @@ function onKakaoMemberJoined(event) {
 function onKakaoMessageDeleted(event) {
     if (event.message != null)
         event.room.send(event.message.sender.name + "님이 삭제한 메시지: " + event.message.text);
+}
+
+function onKakaoMessageModified(event) {
+    var msg = event.message;
+    if (msg != null && msg.previousText != null)
+        event.room.send(msg.sender.name + "님이 메시지를 고쳤어요: " + msg.previousText + " → " + msg.text);
 }
 ```
 

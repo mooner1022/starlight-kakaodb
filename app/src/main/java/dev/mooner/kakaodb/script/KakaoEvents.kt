@@ -59,6 +59,33 @@ class KakaoMessageDeletedEvent internal constructor(
         "KakaoMessageDeletedEvent(room=${room.name}, messageId=$messageId, message=${message?.text})"
 }
 
+/**
+ * A message was edited ("메시지 수정"): [message] is the message with its new text, and `event.message.previousText`
+ * the text it had before.
+ */
+class KakaoMessageModifiedEvent internal constructor(
+    room: KakaoRoom,
+    logId: String,
+    actor: KakaoUser?,
+    createdAt: Long,
+    /** The edited message's ID. */
+    val messageId: String,
+    /**
+     * The message as the database has it after the edit, with its new text; `null` if the database doesn't have the
+     * message. Its `previousText` is what the edit replaced.
+     */
+    val message: KakaoMessage?,
+    /**
+     * Which edit of the message this is, counting from 1; `0` if KakaoTalk didn't record it. Higher than
+     * `event.message.revision` if KakaoTalk hadn't stored the new text yet when the event was called, which is rare:
+     * the message then still has its text from before.
+     */
+    val revision: Int,
+) : KakaoRoomEvent(room, logId, actor, createdAt) {
+    override fun toString(): String =
+        "KakaoMessageModifiedEvent(room=${room.name}, messageId=$messageId, revision=$revision, message=${message?.text})"
+}
+
 /** An open chat's host or a manager hid messages ("가리기"); [actor] is who hid them. */
 class KakaoMessageHiddenEvent internal constructor(
     room: KakaoRoom,
@@ -138,8 +165,11 @@ class KakaoFeedEvent internal constructor(
     /**
      * The feed's type: `INVITE`, `LEAVE`, `SECRET_LEAVE`, `OPENLINK_JOIN`, `OPENLINK_KICKED`, `OPEN_MANAGER_GRANT`,
      * `OPEN_MANAGER_REVOKE`, `OPENLINK_REWRITE_FEED` and `MESSAGE_COVERED` (messages hidden: which of the two depends
-     * on the KakaoTalk version), `DELETE_TO_ALL`, `OPENLINK_HAND_OVER_HOST` and others; `UNKNOWN` for a type this
-     * plugin doesn't know (see [feedTypeCode]). An `UNKNOWN` feed calls none of the other events, whatever it records.
+     * on the KakaoTalk version), `DELETE_TO_ALL`, `MODIFY_MESSAGE` (a message edited), `OPENLINK_HAND_OVER_HOST`, and
+     * others that have no event of their own, such as `OPENLINK_BLIND`, `OPENLINK_ILLEGAL_BLIND` and
+     * `TIMECHAT_SAFE_BOT_BLIND` (KakaoTalk blinded a message), `MANAGER_SPEAK_MODE`, `SET_MESSAGE_TTL` and
+     * `NOTICE_FEED`; `UNKNOWN` for a type this plugin doesn't know (see [feedTypeCode]). An `UNKNOWN` feed calls none
+     * of the other events, whatever it records.
      */
     val feedType: String,
     /** KakaoTalk's number for the feed's type, also for types [feedType] calls `UNKNOWN`. */

@@ -10,8 +10,8 @@ import dev.mooner.kakaodb.core.model.Mention
 import dev.mooner.kakaodb.core.parser.kakaoJson
 
 /**
- * A KakaoTalk message, read from the database: `event.message` in `onKakaoMessage(event)` and
- * `onKakaoMessageDeleted(event)`, and what queries return.
+ * A KakaoTalk message, read from the database: `event.message` in `onKakaoMessage(event)`,
+ * `onKakaoMessageDeleted(event)` and `onKakaoMessageModified(event)`, and what queries return.
  *
  * Its values are as the database had them when it was read; methods marked as reading the database read it again.
  * It only describes the message: sending and marking as read go through its room, `event.room.send(text)` or
@@ -44,8 +44,9 @@ class KakaoMessage internal constructor(
     val text: String = chat.message
 
     /**
-     * The message type: `TEXT`, `PHOTO`, `VIDEO`, `AUDIO`, `FILE`, `REPLY`, `MULTIPHOTO`, `FEED`, emoticon types and
-     * more, or `UNKNOWN` for a type this plugin doesn't know (see [typeCode]).
+     * The message type: `TEXT`, `PHOTO`, `VIDEO`, `AUDIO`, `FILE`, `REPLY`, `MULTIPHOTO`, `LARGE_VIDEO`,
+     * `LARGE_FILE`, `FEED`, emoticon types and more, or `UNKNOWN` for a type this plugin doesn't know (see
+     * [typeCode]).
      */
     val type: String = chat.type?.name ?: "UNKNOWN"
 
@@ -62,6 +63,23 @@ class KakaoMessage internal constructor(
     /** Whether the message was deleted. */
     @get:JvmName("getIsDeleted")
     val isDeleted: Boolean = chat.deleted
+
+    /** Whether the message was edited ("메시지 수정"): [text] is then what it was edited to. */
+    @get:JvmName("getIsModified")
+    val isModified: Boolean = chat.isModified
+
+    /** How many times the message was edited: `0` for a message as it was sent. */
+    val revision: Int = chat.v.modifyRevision
+
+    /**
+     * The texts an edited message had before, decrypted, the earliest first: its text as it was sent, then each edit
+     * but the last, which is [text]. Empty for a message that was never edited, or if KakaoTalk kept none: it keeps
+     * them since 25.8.
+     */
+    val previousTexts: List<String> = chat.previousVersions.map { it.message }
+
+    /** The text the last edit replaced: the last of [previousTexts]; `null` for a message that was never edited. */
+    val previousText: String? = previousTexts.lastOrNull()
 
     /** Whether the message is an emoticon. */
     @get:JvmName("getIsEmoticon")

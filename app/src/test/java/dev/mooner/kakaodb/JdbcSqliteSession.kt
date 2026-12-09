@@ -2,6 +2,7 @@ package dev.mooner.kakaodb
 
 import dev.mooner.kakaodb.core.DecoderOptions
 import dev.mooner.kakaodb.core.sqlite.ISqliteSession
+import dev.mooner.kakaodb.core.sqlite.NoSuchDatabaseException
 import dev.mooner.kakaodb.core.sqlite.Row
 import dev.mooner.kakaodb.core.sqlite.SQL_IDENTIFIER
 import dev.mooner.kakaodb.core.sqlite.SessionException
@@ -96,7 +97,7 @@ class JdbcSqliteSession(path: String) : ISqliteSession {
             override fun openUserDatabase(dbDir: String): ISqliteSession {
                 val file = File(dbDir, DecoderOptions.USER_DB)
                 if (!file.exists())
-                    throw SessionException("$file doesn't exist")
+                    throw NoSuchDatabaseException("$file doesn't exist")
                 return JdbcSqliteSession(file.path)
             }
         }
